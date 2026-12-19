@@ -150,6 +150,15 @@ struct PlayerTech: Equatable {
 
     var available: Bool { generator != nil && failures < 3 }
 
+    /// Drop in-flight thumbnail work (scrub ended / seek committed) so it stops competing
+    /// with the seek's own segment traffic through the proxy.
+    func cancelPending() {
+        generator?.cancelAllCGImageGeneration()
+        for t in prefetchTasks.values { t.cancel() }
+        prefetchTasks.removeAll()
+        inFlight = []
+    }
+
     func cached(at seconds: Double) -> UIImage? { cache[Int(seconds / Self.bucket)] }
 
     /// Thumbnail for the bucket around `seconds` (nil if not available); neighbours are pre-fetched.

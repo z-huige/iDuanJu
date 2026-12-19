@@ -317,6 +317,14 @@ final class LocalHLSProxy: @unchecked Sendable {
     /// Probes the loopback listener and transparently rebinds (preferring the same port) if iOS revoked its socket in background.
     @discardableResult
     func ensureListening() -> UInt16? {
+        // Probe/bind below wait on semaphores (up to ~4 s). Callers include the main actor
+        // (playbackFailed / register during prepare): blocking it freezes every control,
+        // and a failover loop re-entering here looks like a permanent hang. Heal async instead.
+        if Thread.isMainThread {
+            ensureListeningAsync()
+            let p = boundPort
+            return p > 0 ? UInt16(p) : nil
+        }
         startGate.lock()
         let snap = locked { (listener, port, wanted) }
         if !snap.2 {
@@ -623,7 +631,7 @@ final class LocalHLSProxy: @unchecked Sendable {
             let unit = PrefetchUnit(key: PrefetchStore.key(upstream), url: url, range: nil, start: 0, duration: 0)
             if let d = pf.cached(unit.key) { return reply(c, 200, "video/mp2t", d, head: isHead) }
             if !isHead, let feed = pf.follow(unit) {
-                return await relay(c, feed, resume: (url, headers, lan, rt.direct),
+                return await relay(c, feed, preRead: true, resume: (url, headers, lan, rt.direct),
                                    onHeadFail: { pf.dropFeed(for: unit.key, $0) },
                                    onClientAbort: { pf.releaseFollow(unit, $0) },
                                    retry: { pf.follow(unit) })
@@ -829,6 +837,10 @@ final class LocalHLSProxy: @unchecked Sendable {
         out += "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
         guard await send(c, Data(out.utf8)) else { return c.cancel() }
         if head { return finish(c) }
+        // Player hangs up on seek: without a disconnect listener this loop keeps fetching
+        // chunks to the end of an open-ended range (thumbnail generator / FFmpeg probe),
+        // competing with the seek's own traffic. Mirror serveTD's cancellation.
+        let body = Task<Bool, Never> {
         var aborted = false
         for i in indices {
             let lo = i * chunk, hi = min(total, lo + chunk) - 1
@@ -843,9 +855,16 @@ final class LocalHLSProxy: @unchecked Sendable {
             if let plan = route(token)?.cenc { guard (try? plan.apply(&data, at: lo)) != nil else { aborted = true; break } }
             let a = max(want.lowerBound, lo) - lo, b = min(want.upperBound, hi) - lo
             guard a <= b, b < data.count else { aborted = true; break }
-            if !(await send(c, data.subdata(in: a..<(b + 1)))) { return c.cancel() }   // player hung up (seek)
+            if Task.isCancelled { return false }
+            if !(await send(c, data.subdata(in: a..<(b + 1)))) { return false }   // player hung up (seek)
         }
-        if aborted { c.forceCancel() } else { finish(c) }
+        return !aborted
+        }
+        c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, done, err in
+            if done || err != nil { body.cancel() }
+        }
+        let completed = await body.value
+        if completed { finish(c) } else { c.forceCancel() }
     }
 
     /// One MP4 chunk: pre-buffer first, then up to two direct upstream retries (a single flaky CDN request
@@ -1017,13 +1036,15 @@ final class LocalHLSProxy: @unchecked Sendable {
     /// and resumes truncated mid-body transfers via HTTP Range so AVPlayer never receives a cut AES-128 `.ts`.
     /// `own`: nobody else reads this download, it ends with the player's request.
     private func relay(_ c: NWConnection, _ first: SegmentFeed, slice: Slice? = nil, type: String = "video/mp2t",
-                       own: Bool = false, head isHead: Bool = false, resume: (url: URL, headers: [String: String], lan: Bool?, direct: Bool)? = nil,
+                       own: Bool = false, preRead: Bool = false, head isHead: Bool = false, resume: (url: URL, headers: [String: String], lan: Bool?, direct: Bool)? = nil,
                        onHeadFail: (@Sendable (SegmentFeed) -> Void)? = nil, onClientAbort: (@Sendable (SegmentFeed) -> Void)? = nil, retry: @escaping @Sendable () -> SegmentFeed?) async {
         let body = Task<RelayOutcome, Never> {
             var feed = first
-            var reading = false
+            var reading = preRead   // follow() already reserved this reader
+            var reserved = preRead
             var clientHungUp = false
             defer {
+                if reserved { feed.endRead() }   // follow() reservation never consumed
                 if reading {
                     feed.endRead()
                     if own { feed.cancel() }
@@ -1036,7 +1057,8 @@ final class LocalHLSProxy: @unchecked Sendable {
                     if own { feed.cancel() } else { onClientAbort?(feed) }
                     return .clientCancelled
                 }
-                feed.beginRead()
+                if !reserved { feed.beginRead() }
+                reserved = false
                 reading = true
                 do { resp = try await feed.head(); break } catch {
                     feed.endRead()
@@ -1058,6 +1080,7 @@ final class LocalHLSProxy: @unchecked Sendable {
                         return .replied
                     }
                     feed = again
+                    reserved = preRead
                 }
             }
             guard let resp else {

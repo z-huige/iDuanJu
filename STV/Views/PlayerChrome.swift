@@ -93,6 +93,7 @@ struct PlayerProgressBar: View {
     @State private var drag: Double?
     @State private var dragStart: Double = 0
     @State private var thumb: UIImage?
+    @State private var lastScrubChange = Date.distantPast
     @GestureState private var dragGestureActive = false
 
     init(co: PlaybackCoordinator, scrubbing: Binding<Bool>, onInteract: @escaping () -> Void = {}, mini: Bool = false, episodeIndex: Int? = nil) {
@@ -157,6 +158,18 @@ struct PlayerProgressBar: View {
                 }
             }
             .onDisappear { cancelInterruptedScrub(animated: false) }
+            .task(id: scrubbing) {
+                // Self-heal a stuck scrubbing flag: no drag movement for a few seconds means
+                // the gesture died without onEnded; restore chrome/scroll instead of staying dim.
+                guard scrubbing else { return }
+                while scrubbing, !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    if scrubbing, Date().timeIntervalSince(lastScrubChange) > 3 {
+                        cancelInterruptedScrub()
+                        break
+                    }
+                }
+            }
             .compatOnChange(of: episodeIndex) { _ in
                 cancelInterruptedScrub(animated: false)
                 thumb = nil
@@ -164,7 +177,9 @@ struct PlayerProgressBar: View {
         }
         .frame(height: mini ? Self.miniH : 24)
         .task(id: drag.map { Int($0 * max(1, clock.sample.duration) / PlayerThumbnailer.bucket) }) {
-            guard let f = drag, clock.sample.duration > 0, co.thumbnails.available else { return }
+            // Long videos: 1 pt of finger travel crosses many 10 s buckets, and each thumbnail
+            // is a range fetch through the loopback proxy competing with playback/seek traffic.
+            guard let f = drag, clock.sample.duration > 0, clock.sample.duration <= 1800, co.thumbnails.available else { return }
             let t = f * clock.sample.duration
             if let c = co.thumbnails.cached(at: t) { thumb = c; return }
             try? await Task.sleep(for: .milliseconds(60))
@@ -206,7 +221,9 @@ struct PlayerProgressBar: View {
     }
 
     private func cancelInterruptedScrub(animated: Bool = true) {
-        guard drag != nil, !isScrubDemoActive else { return }
+        // Unconditional: a cancelled gesture can leave scrubbing=true with drag already nil
+        // (dimmed chrome, no bubble, paging locked). Gating on drag made that state permanent.
+        guard !isScrubDemoActive else { return }
         if animated {
             withAnimation(.spring(response: 0.25, dampingFraction: 0.9)) { drag = nil }
         } else {
@@ -226,11 +243,12 @@ struct PlayerProgressBar: View {
                 }
                 let next = min(1, max(0, v.location.x / max(1, w)))
                 drag = next
+                lastScrubChange = Date()
                 clock.scrubPreview = next * duration
-                onInteract()
             }
             .onEnded { v in
                 let f = drag ?? min(1, max(0, v.location.x / max(1, w)))
+                co.thumbnails.cancelPending()
                 co.seek(fraction: f)
                 drag = nil
                 clock.scrubPreview = nil

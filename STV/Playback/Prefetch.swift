@@ -233,28 +233,36 @@ final class Prefetcher: @unchecked Sendable {
 
     func setUnits(_ new: [PrefetchUnit]) {
         lock.lock()
+        var dropped: [Task<Data, Error>] = []
         if new.map(\.key) != units.map(\.key) {
-            inFlight.values.forEach { $0.cancel() }; inFlight = [:]
+            dropped = Array(inFlight.values); inFlight = [:]
             units = new
             index = Dictionary(new.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { a, _ in a })
             sizes = [:]
         }
         lock.unlock()
+        dropped.forEach { $0.cancel() }
         pump()
     }
 
     func setPosition(_ seconds: Double) {
+        // Called synchronously on the main actor from seek(): never cancel tasks/feeds while
+        // holding the lock (cancellation handlers take feed locks and can stall the UI).
         lock.lock()
         let s = PrefetchPlanner.startIndex(units, time: seconds)
         let changed = s != start
         start = s
+        var dropped: [Task<Data, Error>] = []
+        var droppedFeeds: [SegmentFeed] = []
         if changed { // seek: drop downloads outside the new playhead window (both backward and forward jumps)
             for (i, t) in inFlight where i < s || i >= s + BufferSettings.concurrency {
-                t.cancel(); inFlight[i] = nil
-                if units.indices.contains(i) { feeds[units[i].key]?.cancelIfUnread() }
+                dropped.append(t); inFlight[i] = nil
+                if units.indices.contains(i), let f = feeds[units[i].key] { droppedFeeds.append(f) }
             }
         }
         lock.unlock()
+        dropped.forEach { $0.cancel() }
+        droppedFeeds.forEach { $0.cancelIfUnread() }
         pump()
     }
 
@@ -263,11 +271,15 @@ final class Prefetcher: @unchecked Sendable {
         guard paused != value else { lock.unlock(); return }
         paused = value
         if value {
+            var dropped: [Task<Data, Error>] = []
+            var droppedFeeds: [SegmentFeed] = []
             for (i, t) in inFlight {
-                t.cancel(); inFlight[i] = nil
-                if units.indices.contains(i) { feeds[units[i].key]?.cancelIfUnread() }
+                dropped.append(t); inFlight[i] = nil
+                if units.indices.contains(i), let f = feeds[units[i].key] { droppedFeeds.append(f) }
             }
             lock.unlock()
+            dropped.forEach { $0.cancel() }
+            droppedFeeds.forEach { $0.cancelIfUnread() }
             return
         }
         lock.unlock()
@@ -277,10 +289,11 @@ final class Prefetcher: @unchecked Sendable {
     func stop() {
         lock.lock()
         stopped = true
-        inFlight.values.forEach { $0.cancel() }; inFlight = [:]
+        let dropped = Array(inFlight.values); inFlight = [:]
         let running = feeds.values
         feeds = [:]
         lock.unlock()
+        dropped.forEach { $0.cancel() }
         running.forEach { $0.cancel() }
     }
 
@@ -304,12 +317,15 @@ final class Prefetcher: @unchecked Sendable {
     }
 
     /// Joins (or starts) the download of a whole segment so its bytes can be relayed as they arrive.
-    func follow(_ unit: PrefetchUnit) -> SegmentFeed? {
+    /// The returned feed already holds one reader reservation (see relay's `preRead`): without it,
+    /// a seek's setPosition could cancelIfUnread() the very segment the player is about to read.
+    func follow(_ unit: PrefetchUnit, reserve: Bool = true) -> SegmentFeed? {
         guard let open, unit.range == nil else { return nil }
         lock.lock()
         if stopped { lock.unlock(); return nil }
-        if let f = feeds[unit.key], !f.hasFailed { lock.unlock(); return f }
+        if let f = feeds[unit.key], !f.hasFailed { if reserve { f.beginRead() }; lock.unlock(); return f }
         let feed = open(unit, headers)
+        if reserve { feed.beginRead() }
         feeds[unit.key] = feed
         let i = index[unit.key]
         lock.unlock()
@@ -374,7 +390,7 @@ final class Prefetcher: @unchecked Sendable {
                 defer { self?.finish(i, ok: ok) }
                 if let d = store.get(token, u.key) { self?.record(i, d.count); ok = true; return d }
                 let d: Data
-                if let feed = self?.follow(u) {
+                if let feed = self?.follow(u, reserve: false) {
                     d = try await feed.data()      // `follow` stores it
                     try Task.checkCancellation()
                 } else {
