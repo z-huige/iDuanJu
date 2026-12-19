@@ -159,7 +159,7 @@ extension PlaybackCoordinator {
                 self.pendingSeekTarget = nil
                 guard self.readyIndex != nil else { return }
                 let eng = self.engine
-                await eng.seek(to: nextTarget)
+                await Self.seekWithWatchdog(eng, to: nextTarget)
                 guard !Task.isCancelled, self.activation == token, self.engine === eng else { return }
                 if self.pendingSeekTarget == nil, self.wantsPlayback, !self.interrupted {
                     self.activateAudioSession()
@@ -168,6 +168,25 @@ extension PlaybackCoordinator {
                         self.play()
                     }
                 }
+            }
+        }
+    }
+
+    /// One engine seek bounded by `seekWatchdogTimeout`. A core whose seek never returns
+    /// (segment stalled in the local proxy / CDN) must not head-of-line block the queue:
+    /// after the bound the seek is abandoned and the loop moves to the latest target.
+    /// The abandoned seek may still land late; that is preferable to a frozen player,
+    /// and AVPlayer's own shorter timeout cancels its pending seek before this fires.
+    private static func seekWithWatchdog(_ eng: PlayerEngine, to target: Double) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let gate = SeekWatchdogGate(cont)
+            Task { @MainActor in
+                await eng.seek(to: target)
+                gate.finish()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: seekWatchdogTimeout)
+                gate.finish()
             }
         }
     }
@@ -353,5 +372,19 @@ extension PlaybackCoordinator {
                 force: force
             )
         }
+    }
+}
+
+/// Exactly-once resume for an engine seek racing its watchdog timeout.
+private final class SeekWatchdogGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<Void, Never>?
+    init(_ cont: CheckedContinuation<Void, Never>) { self.cont = cont }
+    func finish() {
+        lock.lock()
+        let pending = cont
+        cont = nil
+        lock.unlock()
+        pending?.resume()
     }
 }

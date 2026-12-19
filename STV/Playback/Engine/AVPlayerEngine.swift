@@ -337,6 +337,12 @@ import UIKit
 
     private var seekingCount = 0
 
+    /// Upper bound for one seek. When the target segment stalls in the local proxy / CDN,
+    /// AVPlayerItem's seek completion may never fire; without a bound the coordinator's
+    /// serialized seek queue head-of-line blocks forever and scrubbing looks frozen.
+    /// Injectable so tests can use a millisecond-scale timeout.
+    static var seekTimeout: Duration = .seconds(6)
+
     func seek(to seconds: Double) async {
         guard let item = player.currentItem, item.status != .failed else { return }
         let gen = generation
@@ -345,8 +351,38 @@ import UIKit
         transport.suppress(for: 0.4)
         player.volume = 1.0
         let tol = CMTime(seconds: 0.15, preferredTimescale: 600)
-        _ = await item.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
+        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let gate = SeekCompletionGate(cont)
+            item.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { _ in
+                gate.finish()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: Self.seekTimeout)
+                // Still pending after the bound: cancel so the queue can move on to the
+                // latest target instead of waiting on a segment that may never arrive.
+                if gate.finish() { item.cancelPendingSeeks() }
+            }
+        }
         if generation == gen { transport.suppress(for: 0.25) }
+    }
+
+    /// Exactly-once resume for a seek completion racing its timeout; the completion
+    /// handler is not guaranteed to run on the main actor.
+    private final class SeekCompletionGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cont: CheckedContinuation<Void, Never>?
+        init(_ cont: CheckedContinuation<Void, Never>) { self.cont = cont }
+        /// Returns true for the caller that wins the race.
+        @discardableResult func finish() -> Bool {
+            lock.lock()
+            let pending = cont
+            cont = nil
+            lock.unlock()
+            guard let pending else { return false }
+            pending.resume()
+            return true
+        }
     }
 
     func stop() {

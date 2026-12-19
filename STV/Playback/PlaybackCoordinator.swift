@@ -258,6 +258,11 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     var seekTask: Task<Void, Never>?
     var seekTaskID: UUID?
     var pendingSeekTarget: Double?
+    /// Watchdog for one engine seek: if a core never returns from seek (stalled segment
+    /// through the local proxy), the serialized queue abandons it after this bound so
+    /// later scrubs and the resume-playback step still run instead of freezing forever.
+    /// Injectable so tests can use a millisecond-scale timeout.
+    static var seekWatchdogTimeout: Duration = .seconds(8)
     var pipIdentity: ObjectIdentifier?
     var timer: Timer?
     var sharedCommandsRegistered = false

@@ -408,6 +408,29 @@ import MediaPlayer
         XCTAssertFalse(e.muted, "rapid seeking must not mute audio")
     }
 
+    func testStalledSeekIsAbandonedByWatchdogSoLaterScrubsStillRun() async throws {
+        // Regression: dragging the progress bar froze the player when the core's seek
+        // never returned (stalled segment) — the serialized queue head-of-line blocked
+        // and every later scrub was swallowed.
+        let oldTimeout = PlaybackCoordinator.seekWatchdogTimeout
+        PlaybackCoordinator.seekWatchdogTimeout = .milliseconds(100)
+        defer { PlaybackCoordinator.seekWatchdogTimeout = oldTimeout }
+        let e = TestPlayerEngine()
+        e.seekDelay = .milliseconds(400)
+        let co = coordinator(e)
+        defer { co.teardown() }
+        co.select(0); try await ready(co, 0)
+
+        co.seek(fraction: 0.5)   // stalls inside the core
+        co.seek(fraction: 0.8)   // latest target queued behind it
+
+        // Well before the stalled seek would return, the watchdog must have abandoned
+        // it and started the queued seek.
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(e.seekTargets.count, 2, "watchdog must abandon a stalled seek and run the latest target")
+        XCTAssertEqual(e.seekTargets.last ?? -1, 48.0, accuracy: 0.1)
+    }
+
     func testTeardownKeepsAudioSessionOwnershipWhileReplacementCoordinatorIsActive() async throws {
         PlaybackCoordinator.activeAudioOwners.removeAll()
         let e1 = TestPlayerEngine(); let co1 = coordinator(e1)

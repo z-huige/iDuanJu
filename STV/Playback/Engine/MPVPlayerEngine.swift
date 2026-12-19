@@ -856,7 +856,9 @@ final class MPVMetalView: UIView {
         // If at EOF, seek to 0 before resuming.
         var eof: Int32 = 0
         if mpv_get_property(handle, "eof-reached", MPV_FORMAT_FLAG, &eof) >= 0, eof != 0 {
-            command(["seek", "0", "absolute"])
+            // Async: the synchronous mpv_command blocks until the demuxer lands, and this
+            // engine lives on the main actor — a stalled segment would freeze the whole UI.
+            commandAsync(["seek", "0", "absolute"])
         }
         var flag: Int32 = 0
         _ = mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &flag)
@@ -887,7 +889,11 @@ final class MPVMetalView: UIView {
             $0.time = clamped
             $0.eofReached = false
         }
-        command(["seek", String(format: "%.3f", clamped), "absolute"])
+        // Async for the same reason as the EOF seek in play(): a synchronous mpv_command
+        // on the main actor deadlocks the UI (every button dead) whenever the seek target
+        // segment is slow to arrive through the local proxy / CDN. Seeking state above is
+        // cleared by PLAYBACK_RESTART / time-pos events, not by the command returning.
+        commandAsync(["seek", String(format: "%.3f", clamped), "absolute"])
     }
 
     func stop() {
