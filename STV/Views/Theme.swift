@@ -110,7 +110,7 @@ extension EnvironmentValues {
 
 /// Unified app palette (Obsidian / Warm Paper + Acid Lime / Olive + Heart Pink), shared across both
 /// Obsidian Doodle and Liquid Glass surface modes so switching glass never strips the Doodle brand identity.
-/// Screens that must stay dark (player, image viewer, manga reader) scope `.stvLocalColorScheme(.dark)` to their
+/// Screens that must stay dark (player, image viewer) scope `.stvLocalColorScheme(.dark)` to their
 /// own subtree + leaf hosting controller, so underlying NavigationStack pages stay in the user's light/dark theme.
 enum STVTheme {
     static var isLiquidGlass: Bool { AppThemeStore.currentVisualTheme == .liquidGlass }

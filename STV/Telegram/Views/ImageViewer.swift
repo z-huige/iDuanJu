@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Full-screen image viewer shared by Telegram posts, downloads and the manga reader:
+/// Full-screen image viewer shared by Telegram posts and downloads:
 /// swipe left/right between images, pinch / double-tap to zoom, drag down to close.
 struct ImageViewer: View {
     struct Item: Identifiable, Hashable { var url: String; var id: String { url } }

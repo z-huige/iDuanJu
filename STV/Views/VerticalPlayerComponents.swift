@@ -60,12 +60,10 @@ struct PosterBackdrop: View {
     }
 }
 
-/// Hosts the active core's video surface (AetherPlayerView or an AVPlayerLayer view); swapped when an
-/// episode falls back from AetherEngine to AVPlayer.
+/// Hosts the system player's video surface (an AVPlayerLayer view).
 struct PlayerLayerView: UIViewRepresentable {
     let coordinator: PlaybackCoordinator
     var fill: Bool = false
-    var engine: PlayerEngineKind = .mpv
 
     func makeUIView(context: Context) -> PlayerRenderHost {
         let view = PlayerRenderHost()

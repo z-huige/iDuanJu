@@ -1,6 +1,47 @@
 import SwiftUI
 import UIKit
 
+/// Full-width page that keeps the image's aspect ratio.
+struct FullWidthPageImage: View {
+    let url: String
+    var headers: [String: String] = [:]
+    var onTap: (() -> Void)? = nil
+    @State private var image: UIImage?
+    @State private var failed = false
+    var body: some View {
+        Group {
+            if let image {
+                if let onTap {
+                    Button(action: onTap) {
+                        Image(uiImage: image).resizable().aspectRatio(image.size, contentMode: .fit)
+                    }
+                    .buttonStyle(PressScale(scale: 0.99))
+                    .accessibilityLabel("查看大图")
+                } else {
+                    Image(uiImage: image).resizable().aspectRatio(image.size, contentMode: .fit)
+                }
+            } else if failed {
+                Button { failed = false; Task { await load() } } label: { Label("加载失败，点我重试", systemImage: "arrow.clockwise").font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.7)) }
+                    .buttonStyle(PressScale())
+                    .frame(maxWidth: .infinity, minHeight: 300)
+            } else { DSSpinner(size: 26, tint: .white.opacity(0.8)).frame(maxWidth: .infinity, minHeight: 420) }
+        }
+        .task(id: url) { await load() }
+    }
+    private func load() async {
+        image = nil
+        failed = false
+        do {
+            let img = try await CoverStore.shared.image(url: url, headers: headers, maxWidth: 1800)
+            guard !Task.isCancelled else { return }
+            image = img
+        } catch {
+            guard !Task.isCancelled else { return }
+            failed = true
+        }
+    }
+}
+
 enum Fmt {
     static func count(_ n: Int) -> String {
         if n >= 100_000_000 { return String(format: "%.1f亿", Double(n) / 100_000_000) }
@@ -97,7 +138,6 @@ enum Route: Hashable {
     case tgChannel(String, Int?)
     case downloads
     case tdlib
-    case mangaHome
     case musicHome
     case musicSettings
     case musicArtist(MusicArtistRef)
@@ -105,8 +145,6 @@ enum Route: Hashable {
     case musicChart(MusicChart)
     case musicPlaylist(MusicPlaylist)
     case musicDailyRec([MusicTrack])
-    case manga(MangaItem)
-    case mangaLibrary
     case tdChat(Int64, String)
     case plugins
     case contentFilter
@@ -155,7 +193,6 @@ extension View {
                 case .tgChannel(let u, let mid): TGChannelPreviewView(username: u, focusMsgId: mid)
                 case .downloads: DownloadsView()
                 case .tdlib: TDLibSettingsView()
-                case .mangaHome: MangaHomeView()
                 case .musicHome: MusicHomeView(isRootTab: false)
                 case .musicSettings: MusicSettingsView()
                 case .musicArtist(let ref): MusicArtistDetailView(ref: ref)
@@ -177,8 +214,6 @@ extension View {
                     )
                 case .musicDailyRec(let list):
                     MusicDailyRecView(initialTracks: list)
-                case .manga(let m): MangaDetailView(item: m)
-                case .mangaLibrary: MangaLibraryView()
                 case .tdChat(let id, let t): TDChatView(chatId: id, title: t)
                 case .plugins: PluginsView()
                 case .contentFilter: ContentFilterSettingsView()

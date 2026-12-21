@@ -3,6 +3,8 @@ import CryptoKit
 
 /// idj1 plugin manifest (see docs/plugins/SPEC_ZH.md). Only the idj1 format is accepted — there is no
 /// FongMi/CatVod compatibility mode.
+/// `comic` stays decodable so already-installed comic plugins still list and uninstall cleanly;
+/// the manga module is gone, so nothing surfaces or runs them.
 enum PluginType: String, Codable, CaseIterable, Hashable {
     case video, shortdrama, comic, live, music, novel
     var label: String { switch self { case .video: "长视频"; case .shortdrama: "短剧"; case .comic: "漫画"; case .live: "直播"; case .music: "音乐"; case .novel: "小说" } }

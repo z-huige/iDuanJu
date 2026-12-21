@@ -1055,7 +1055,8 @@ struct PluginsView: View {
     private var recommended: [(name: String, manifest: PluginManifest, data: Data)] {
         bundled.filter {
             !Self.iosNativeBundledIDs.contains($0.manifest.id)
-                && (!$0.manifest.adult || ($0.manifest.type == .comic ? gate.showAdultManga : gate.unlocked))
+                && $0.manifest.type != .comic   // comic plugins are no longer surfaced
+                && (!$0.manifest.adult || gate.unlocked)
         }
     }
 

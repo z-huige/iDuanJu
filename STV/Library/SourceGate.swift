@@ -23,8 +23,6 @@ final class SourceGate: ObservableObject {
     @Published private(set) var unlocked: Bool
     /// Adult Telegram channels (presets bhg1232 / NudefilmsTV, or channels the user marks adult).
     @Published private(set) var adultChannels: Bool
-    /// Adult manga sources (none shipped yet; the switch gates any added later).
-    @Published private(set) var adultManga: Bool
     /// 黄果 (视频站 / App 源 / AI 站) is 18+: hidden until switched on here, like the long-video sites.
     @Published private(set) var huangguo: Bool
     /// Persisted custom ordering of Home top-bar sources (keys from `HomeSource.key`). Empty = default order.
@@ -43,9 +41,8 @@ final class SourceGate: ObservableObject {
     @Published private(set) var pinnedSearchSources: [String] = []
     /// Session-unlocked folder IDs for folders with `locked == true`.
     @Published private(set) var unlockedFolderIDs: Set<String> = []
-    /// User-configurable visibility for Home feature tabs (频道 / 漫画 / 小说 / 音乐).
+    /// User-configurable visibility for Home feature tabs (频道 / 小说 / 音乐).
     @Published private(set) var showChannelsTab: Bool
-    @Published private(set) var showMangaTab: Bool
     @Published private(set) var showNovelTab: Bool
     @Published private(set) var showMusicTab: Bool
     /// Bumped after every state mutation so views observing `$revision` always read post-mutation values.
@@ -61,7 +58,6 @@ final class SourceGate: ObservableObject {
     nonisolated private static let aliasLock = NSLock()
     nonisolated(unsafe) private static var aliasSnap: [String: String] = [:]
     private static let showChannelsKey = "stv.home.showChannels"
-    private static let showMangaKey = "stv.home.showManga"
     private static let showNovelKey = "stv.home.showNovel"
     private static let showMusicKey = "stv.home.showMusic"
 
@@ -71,7 +67,6 @@ final class SourceGate: ObservableObject {
         lockEnabled = d.bool(forKey: "stv.sources.lock")
         unlocked = !d.bool(forKey: "stv.sources.lock")
         adultChannels = d.bool(forKey: "stv.sources.adultChannels")
-        adultManga = d.bool(forKey: "stv.sources.adultManga")
         huangguo = d.bool(forKey: "stv.sources.huangguo")
         homeOrder = d.stringArray(forKey: Self.homeOrderKey) ?? []
         homeHidden = Set(d.stringArray(forKey: Self.homeHiddenKey) ?? [])
@@ -83,7 +78,6 @@ final class SourceGate: ObservableObject {
         bottomTabLabels = Self.sanitizeBottomTabLabels((d.dictionary(forKey: Self.bottomTabLabelsKey) as? [String: String]) ?? [:])
         pinnedSearchSources = d.stringArray(forKey: Self.pinnedSearchKey) ?? []
         showChannelsTab = (d.object(forKey: Self.showChannelsKey) as? Bool) ?? true
-        showMangaTab = (d.object(forKey: Self.showMangaKey) as? Bool) ?? true
         showNovelTab = (d.object(forKey: Self.showNovelKey) as? Bool) ?? true
         showMusicTab = (d.object(forKey: Self.showMusicKey) as? Bool) ?? true
         #if DEBUG
@@ -135,13 +129,10 @@ final class SourceGate: ObservableObject {
     }
 
     var showAdultChannels: Bool { unlocked && adultChannels }
-    var showAdultManga: Bool { unlocked && adultManga }
     var showHuangguo: Bool { unlocked && huangguo }
     func setHuangguo(_ on: Bool) { huangguo = on; d.set(on, forKey: "stv.sources.huangguo"); revision += 1 }
     func setAdultChannels(_ on: Bool) { adultChannels = on; d.set(on, forKey: "stv.sources.adultChannels"); revision += 1 }
-    func setAdultManga(_ on: Bool) { adultManga = on; d.set(on, forKey: "stv.sources.adultManga"); revision += 1 }
     func setShowChannelsTab(_ on: Bool) { showChannelsTab = on; d.set(on, forKey: Self.showChannelsKey); revision += 1 }
-    func setShowMangaTab(_ on: Bool) { showMangaTab = on; d.set(on, forKey: Self.showMangaKey); revision += 1 }
     func setShowNovelTab(_ on: Bool) { showNovelTab = on; d.set(on, forKey: Self.showNovelKey); revision += 1 }
     func setShowMusicTab(_ on: Bool) { showMusicTab = on; d.set(on, forKey: Self.showMusicKey); revision += 1 }
 
@@ -163,7 +154,6 @@ final class SourceGate: ObservableObject {
         lockEnabled = d.bool(forKey: "stv.sources.lock")
         if !lockEnabled { unlocked = true }
         adultChannels = d.bool(forKey: "stv.sources.adultChannels")
-        adultManga = d.bool(forKey: "stv.sources.adultManga")
         huangguo = d.bool(forKey: "stv.sources.huangguo")
         homeOrder = d.stringArray(forKey: Self.homeOrderKey) ?? []
         homeHidden = Set(d.stringArray(forKey: Self.homeHiddenKey) ?? [])
@@ -175,7 +165,6 @@ final class SourceGate: ObservableObject {
         bottomTabLabels = Self.sanitizeBottomTabLabels((d.dictionary(forKey: Self.bottomTabLabelsKey) as? [String: String]) ?? [:])
         pinnedSearchSources = d.stringArray(forKey: Self.pinnedSearchKey) ?? []
         showChannelsTab = (d.object(forKey: Self.showChannelsKey) as? Bool) ?? true
-        showMangaTab = (d.object(forKey: Self.showMangaKey) as? Bool) ?? true
         showNovelTab = (d.object(forKey: Self.showNovelKey) as? Bool) ?? true
         showMusicTab = (d.object(forKey: Self.showMusicKey) as? Bool) ?? true
         revision += 1
@@ -375,7 +364,7 @@ final class SourceGate: ObservableObject {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.hasPrefix("folder:") || t.hasPrefix("site:") || t.hasPrefix("builtin:") { return t }
         switch t {
-        case "hongguo", "huangguo", "ai", "channels", "manga", "novel": return "builtin:" + t
+        case "hongguo", "huangguo", "ai", "channels", "novel": return "builtin:" + t
         default:
             if t.hasPrefix("plugin:") || t.hasPrefix("cms:") { return "site:" + t }
             if t.hasPrefix("cms_") { return "site:cms:" + t }

@@ -304,7 +304,7 @@ private struct MiniBarProgressRail: View {
     }
 }
 
-/// Ultra-slim 44pt music control pill shown ONLY when Novel or Manga reading menu is visible.
+/// Ultra-slim 44pt music control pill shown ONLY when the Novel reading menu is visible.
 struct ReaderMusicMiniBar: View {
     @ObservedObject private var player = MusicPlayerEngine.shared
 

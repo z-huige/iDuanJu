@@ -3,108 +3,38 @@ import XCTest
 @testable import STV
 
 final class PlayerEngineTests: XCTestCase {
-    func testMPVInputRouting() throws {
-        let file = URL(fileURLWithPath: "/tmp/a.mp4")
-        guard case .url(let u, _, false)? = MPVPlayerEngine.input(for: .file(file)) else { return XCTFail() }
-        XCTAssertEqual(u, file)
-        let remote = URL(string: "https://cdn.example.com/v.mp4")!
-        guard case .url(_, let h, false)? = MPVPlayerEngine.input(for: .remote(remote, ["Referer": "https://x/"])) else { return XCTFail() }
-        XCTAssertEqual(h["Referer"], "https://x/")
-        // Loopback HLS (ad-stripped playlist) → HLS path.
-        let pl = URL(string: "http://127.0.0.1:5000/abcd/p.m3u8")!
-        guard case .url(_, _, true)? = MPVPlayerEngine.input(for: .direct(pl)) else { return XCTFail() }
-        // TDLib route → loopback proxy HTTP URL directly consumed by libmpv.
-        let tg = URL(string: "http://127.0.0.1:5000/tok1/tg/v.mp4")!
-        guard case .url(let tgURL, _, false)? = MPVPlayerEngine.input(for: .direct(tg)) else { return XCTFail() }
-        XCTAssertEqual(tgURL, tg)
-        // Resource-loader AES / custom playlists stay on AVPlayer.
-        XCTAssertNil(MPVPlayerEngine.input(for: .stream(HLSPlayback(headers: [:], keyHex: "00ff"), "https://x/v.mp4")))
-        XCTAssertNil(MPVPlayerEngine.input(for: .stream(HLSPlayback(headers: [:], keyHex: ""), "https://x/index.m3u8")))
-        guard case .url? = MPVPlayerEngine.input(for: .stream(HLSPlayback(headers: ["Referer": "r"], keyHex: ""), "https://x/v.mp4")) else { return XCTFail() }
-    }
-
-    func testHeadersAddUserAgentNotForLoopback() {
-        let h = MPVPlayerEngine.headers(["Referer": "r"], for: URL(string: "https://cdn.example.com/a.mp4")!)
-        XCTAssertEqual(h["Referer"], "r")
-        XCTAssertNotNil(h["User-Agent"])
-        let l = MPVPlayerEngine.headers([:], for: URL(string: "http://127.0.0.1:1/a.mp4")!)
-        XCTAssertNil(l["Cookie"])
-        // Lowercase headers are normalized without duplicating User-Agent/Referer or forwarding hop-by-hop headers.
-        let lower = MPVPlayerEngine.headers(
-            ["user-agent": "CustomUA/1.0", "referer": "https://ref.example/", "host": "evil.example", "accept-encoding": "gzip", "X-Token": "abc"],
-            for: URL(string: "https://cdn.example.com/b.mp4")!
-        )
-        XCTAssertEqual(lower["User-Agent"], "CustomUA/1.0")
-        XCTAssertEqual(lower["Referer"], "https://ref.example/")
-        XCTAssertNil(lower["host"])
-        XCTAssertNil(lower["accept-encoding"])
-        XCTAssertEqual(MPVPlayerEngine.headerFields(lower), "X-Token: abc")
-    }
-
     @MainActor
-    func testFailureTextDoesNotAppendZeroToMPVFailure() {
-        let text = PlaybackCoordinator.failureText(MPVPlayerEngine.Failure.engine("MPV 播放错误：unrecognized file format (-17)"))
-        XCTAssertEqual(text, "MPV 播放错误：unrecognized file format (-17)")
+    func testFailureTextNamesTheCause() {
         let netText = PlaybackCoordinator.failureText(URLError(.cannotConnectToHost))
         XCTAssertEqual(netText, "片源服务器连接失败（-1004）")
     }
 
+    /// System player only: formats it cannot open are named up front so the player can toast them.
+    func testUnsupportedFormatDetection() {
+        for c in [MediaContainer.hls, .mp4, .audio, .unknown] {
+            XCTAssertNil(SystemPlayerSupport.unsupportedFormatName(nil, container: c), c.rawValue)
+        }
+        XCTAssertEqual(SystemPlayerSupport.unsupportedFormatName(nil, container: .dash), "DASH")
+        XCTAssertEqual(SystemPlayerSupport.unsupportedFormatName(nil, container: .unsupported), "")
+        let flv = HGStream(url: "https://cdn.example/v.flv", key: "", kind: .mp4Clear, format: "flv")
+        XCTAssertEqual(SystemPlayerSupport.unsupportedFormatName(flv, container: .unsupported), "FLV")
+        let vp9 = HGStream(quality: "4K", url: "https://cdn.example/v.mp4", key: "", width: 3840, height: 2160, codec: "vp9", kind: .mp4Clear)
+        XCTAssertEqual(SystemPlayerSupport.unsupportedFormatName(vp9, container: .mp4), "VP9")
+        let dv = HGStream(url: "https://cdn.example/v.mp4", key: "", codec: "dvhe.07.06", kind: .mp4Clear)
+        XCTAssertEqual(SystemPlayerSupport.unsupportedFormatName(dv, container: .mp4), "杜比视界 P7")
+        var dts = HGStream(url: "https://cdn.example/v.mp4", key: "", codec: "hevc", kind: .mp4Clear)
+        dts.audio = HGStreamAudio(codec: "dts")
+        XCTAssertEqual(SystemPlayerSupport.unsupportedFormatName(dts, container: .mp4), "DTS")
+        let hevc4k = HGStream(quality: "4K", url: "https://cdn.example/4k.m3u8", key: "", width: 3840, height: 2160, codec: "hevc", kind: .hls)
+        XCTAssertNil(SystemPlayerSupport.unsupportedFormatName(hevc4k, container: .hls))
+    }
+
     func testLabels() {
-        XCTAssertEqual(MPVPlayerEngine.codecLabel("hevc"), "HEVC")
-        XCTAssertEqual(MPVPlayerEngine.codecLabel("h264"), "H.264")
-        XCTAssertEqual(MPVPlayerEngine.codecLabel("av1"), "AV1")
-        XCTAssertEqual(MPVPlayerEngine.codecLabel(nil), "")
         XCTAssertEqual(PlayerTech.audioName(codec: "eac3", channels: 6), "E-AC3 5.1")
         XCTAssertEqual(PlayerTech.channelLabel(2), "2.0")
         XCTAssertEqual(MediaTrack.title(name: "UND (aac)", language: "und", codec: "aac", channels: 2, index: 0), "轨道 1 · AAC 2.0")
         XCTAssertEqual(MediaTrack.title(name: "Director Commentary", language: "und", codec: "", channels: 0, index: 1), "Director Commentary")
         XCTAssertTrue(MediaTrack.title(name: "", language: "jpn", codec: "aac", channels: 6, index: 1).hasSuffix("AAC 5.1"))
-    }
-
-    func testEngineSettingDefaultsToAuto() {
-        let d = UserDefaults.standard
-        let old = d.object(forKey: PlayerEngineSettings.key)
-        defer { d.set(old, forKey: PlayerEngineSettings.key) }
-        d.removeObject(forKey: PlayerEngineSettings.key)
-        switch ProcessInfo.processInfo.environment["STV_ENGINE"] {
-        case "avplayer": XCTAssertEqual(PlayerEngineSettings.preferred, .avplayer)
-        case "mpv", "aether": XCTAssertEqual(PlayerEngineSettings.preferred, .mpv)
-        default: XCTAssertEqual(PlayerEngineSettings.preferred, .auto)
-        }
-        d.set("avplayer", forKey: PlayerEngineSettings.key)
-        if ProcessInfo.processInfo.environment["STV_ENGINE"] == nil { XCTAssertEqual(PlayerEngineSettings.preferred, .avplayer) }
-    }
-
-    func testEngineOrderFollowsContainerCodecAndStrictLock() {
-        PlayerEngineSettings.resetDecoderMemory()
-        defer { PlayerEngineSettings.resetDecoderMemory() }
-        for c in [MediaContainer.hls, .mp4, .audio, .unknown] {
-            XCTAssertEqual(PlayerEngineSettings.order(c, preferred: .auto), [.avplayer, .mpv], c.rawValue)
-        }
-        for c in [MediaContainer.ffmpeg, .dash] {
-            XCTAssertEqual(PlayerEngineSettings.order(c, preferred: .auto), [.mpv, .avplayer], c.rawValue)
-            // Strict lock: user-selected AVPlayer or MPVKit never silently crosses to the other core.
-            XCTAssertEqual(PlayerEngineSettings.order(c, preferred: .avplayer), [.avplayer], c.rawValue)
-            XCTAssertEqual(PlayerEngineSettings.order(c, preferred: .mpv), [.mpv], c.rawValue)
-        }
-        XCTAssertEqual(PlayerEngineSettings.order(.hls, preferred: .avplayer), [.avplayer])
-        XCTAssertEqual(PlayerEngineSettings.order(.hls, preferred: .mpv), [.mpv])
-
-        // Codec pre-selection in Auto mode: VP9 / DV Profile 7 / DTS / 4K Dolby route straight to MPVKit.
-        let vp9Stream = HGStream(quality: "4K", url: "https://cdn.example/v.mp4", key: "", width: 3840, height: 2160, codec: "vp9", kind: .mp4Clear)
-        XCTAssertEqual(PlayerEngineSettings.order(.mp4, preferred: .auto, stream: vp9Stream), [.mpv, .avplayer])
-        XCTAssertEqual(PlayerEngineSettings.order(.mp4, preferred: .avplayer, stream: vp9Stream), [.avplayer])
-
-        let hevc4k = HGStream(quality: "4K", url: "https://cdn.example/4k.m3u8", key: "", width: 3840, height: 2160, codec: "hevc", kind: .hls)
-        XCTAssertEqual(PlayerEngineSettings.order(.hls, preferred: .auto, stream: hevc4k), [.avplayer, .mpv])
-
-        // Session decoder memory: once 4K on a host fails AVPlayer decoding, subsequent episodes jump straight to MPVKit
-        // while 1080P on the same host continues preferring AVPlayer.
-        let h1080 = HGStream(quality: "1080P", url: "https://cdn.example/1080.m3u8", key: "", width: 1920, height: 1080, codec: "h264", kind: .hls)
-        PlayerEngineSettings.rememberAVPlayerDecoderFailure(sourceKey: "tvbox", host: "cdn.example", stream: hevc4k)
-        XCTAssertTrue(PlayerEngineSettings.shouldPreferMPVFromMemory(sourceKey: "tvbox", host: "cdn.example", stream: hevc4k))
-        XCTAssertFalse(PlayerEngineSettings.shouldPreferMPVFromMemory(sourceKey: "tvbox", host: "cdn.example", stream: h1080))
-        XCTAssertEqual(PlayerEngineSettings.order(.hls, preferred: .auto, stream: hevc4k, preferMPV: true), [.mpv, .avplayer])
     }
 
     func testDecoderFailureClassificationSeparatesNetworkAndCodecErrors() {
@@ -128,10 +58,10 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(try c("http://127.0.0.1:1/abcd/p.m3u8?u=x"), .hls)
         XCTAssertEqual(try c("https://v.example/play.php?url=https://x/a.m3u8"), .hls)
         XCTAssertEqual(try c("https://v.example/a.mp4"), .mp4)
-        XCTAssertEqual(try c("https://v.example/a.flv?auth=1"), .ffmpeg)
-        XCTAssertEqual(try c("https://v.example/a.mkv"), .ffmpeg)
-        XCTAssertEqual(try c("rtmp://l.example/app/s"), .ffmpeg)
-        XCTAssertEqual(try c("rtsp://l.example/s"), .ffmpeg)
+        XCTAssertEqual(try c("https://v.example/a.flv?auth=1"), .unsupported)
+        XCTAssertEqual(try c("https://v.example/a.mkv"), .unsupported)
+        XCTAssertEqual(try c("rtmp://l.example/app/s"), .unsupported)
+        XCTAssertEqual(try c("rtsp://l.example/s"), .unsupported)
         XCTAssertEqual(try c("https://v.example/a.mpd"), .dash)
         XCTAssertEqual(try c("https://v.example/live/1"), .unknown)
         // The source's MIME hint wins over the URL; a plain "mp4" tag on an extensionless link proves nothing.
@@ -146,21 +76,21 @@ final class PlayerEngineTests: XCTestCase {
     func testContainerSniffing() {
         XCTAssertEqual(MediaContainer.sniff(Data("\u{FEFF}#EXTM3U\n#EXTINF:1,\n".utf8)), .hls)
         XCTAssertEqual(MediaContainer.sniff(Data([0, 0, 0, 0x20]) + Data("ftypisom".utf8)), .mp4)
-        XCTAssertEqual(MediaContainer.sniff(Data("FLV".utf8) + Data([1, 5, 0, 0])), .ffmpeg)
-        XCTAssertEqual(MediaContainer.sniff(Data([0x1A, 0x45, 0xDF, 0xA3, 0])), .ffmpeg)
+        XCTAssertEqual(MediaContainer.sniff(Data("FLV".utf8) + Data([1, 5, 0, 0])), .unsupported)
+        XCTAssertEqual(MediaContainer.sniff(Data([0x1A, 0x45, 0xDF, 0xA3, 0])), .unsupported)
         var ts = Data(count: 376); ts[0] = 0x47; ts[188] = 0x47
-        XCTAssertEqual(MediaContainer.sniff(ts), .ffmpeg)
+        XCTAssertEqual(MediaContainer.sniff(ts), .unsupported)
         XCTAssertEqual(MediaContainer.sniff(Data("<html><body>".utf8)), .unknown)
         XCTAssertEqual(MediaContainer.sniff(Data()), .unknown)
     }
 
-    func testDeadSourcesSkipTheOtherCore() {
+    func testDeadSourcesAreNotRetried() {
         XCTAssertTrue(PlaybackCoordinator.sourceIsDead(URLError(.cannotFindHost)))
         XCTAssertTrue(PlaybackCoordinator.sourceIsDead(URLError(.cannotConnectToHost)))
         XCTAssertTrue(PlaybackCoordinator.sourceIsDead(URLError(.notConnectedToInternet)))
         XCTAssertTrue(PlaybackCoordinator.sourceIsDead(NSError(domain: "AVFoundationErrorDomain", code: -11800,
             userInfo: [NSUnderlyingErrorKey: NSError(domain: "CoreMediaErrorDomain", code: -12938)])))
-        // Timeouts and AVPlayer Range-probe BadServerResponse must allow MPVKit fallback on the same source.
+        // Timeouts and Range-probe BadServerResponse are not proof the address is dead.
         XCTAssertFalse(PlaybackCoordinator.sourceIsDead(URLError(.timedOut)))
         XCTAssertFalse(PlaybackCoordinator.sourceIsDead(URLError(.badServerResponse)))
         XCTAssertFalse(PlaybackCoordinator.sourceIsDead(NSError(domain: "AVFoundationErrorDomain", code: -11828)))

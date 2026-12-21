@@ -441,7 +441,7 @@ struct NovelSourcesView: View {
         if s.isRSS { return "RSS" }
         switch s.bookSourceType ?? 0 {
         case 1: return "有声"
-        case 2: return "漫画"
+        case 2: return "图片"
         case 3: return "下载"
         case 4: return "视频"
         default: return nil

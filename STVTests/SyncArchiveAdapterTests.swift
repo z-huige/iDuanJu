@@ -33,7 +33,7 @@ final class SyncArchiveAdapterTests: XCTestCase {
     }
 
     func testDeviceLocalAndPortableBackedKeysStayOutOfDefaultsGroup() throws {
-        let remote = archive(defaults: ["stv.player.engine": "mpv", "stv.cms.sites": Data("[]".utf8), "stv.progress": Data("{}".utf8), "stv.dm.speed": "fast"])
+        let remote = archive(defaults: ["stv.player.engine": "avplayer", "stv.cms.sites": Data("[]".utf8), "stv.progress": Data("{}".utf8), "stv.dm.speed": "fast"])
         let doc = SyncArchiveDoc.extract(remote)
         XCTAssertEqual(doc.groups[SyncArchiveDoc.GroupName.defaults]?.values.keys.sorted(), ["stv.dm.speed"])
         let (restored, _) = try plan(local: archive(defaults: [:]), base: nil, remote: remote)

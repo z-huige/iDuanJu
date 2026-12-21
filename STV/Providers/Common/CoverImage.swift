@@ -205,7 +205,7 @@ actor CoverStore {
             return try await Self.offMain { try Self.decode(file: local, px: px, maxWidth: maxWidth) }
         }
         if url.hasPrefix("file://"), let u = URL(string: url) {
-            // Downloaded Telegram photos / offline manga pages / imported book covers.
+            // Downloaded Telegram photos / imported book covers.
             return try await Self.offMain { try Self.decode(file: u, px: px, maxWidth: maxWidth) }
         }
         let disk = Self.diskFile(url)

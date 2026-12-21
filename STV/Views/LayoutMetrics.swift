@@ -46,7 +46,7 @@ struct LayoutMetrics: Equatable {
         }
     }
 
-    /// Portrait poster grid columns (home, category, manga, TVBox, library, novel, search).
+    /// Portrait poster grid columns (home, category, TVBox, library, novel, search).
     var posterCols: Int {
         if width >= 1180 { return 6 }
         if width >= 840 { return 5 }
@@ -101,7 +101,6 @@ struct LayoutMetrics: Equatable {
         case .expanded: return 640
         }
     }
-    var mangaMaxWidth: CGFloat? { tier == .compact ? nil : 760 }
 
     func posterGridItems(spacing: CGFloat = 10, alignment: Alignment = .top) -> [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: alignment), count: posterCols)

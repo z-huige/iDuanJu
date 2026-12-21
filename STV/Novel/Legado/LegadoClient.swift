@@ -51,7 +51,7 @@ enum LegadoContent {
         NovelImport.normalize(text(fromHTML: raw))
     }
 
-    /// Preserves inline `<img src="resolvedURL"/>` lines for illustrated novels and manga (`bookSourceType == 2`).
+    /// Preserves inline `<img src="resolvedURL"/>` lines for illustrated novels and image books (`bookSourceType == 2`).
     static func cleanPreservingImages(_ raw: String, baseURL: String) -> String {
         guard !raw.isEmpty else { return "" }
         guard raw.range(of: "<img\\b", options: [.regularExpression, .caseInsensitive]) != nil else { return clean(raw) }

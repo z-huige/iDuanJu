@@ -1785,7 +1785,7 @@ private struct RichDetailBlocksView: View {
 
                     case .image(let url, let caption):
                         VStack(alignment: .leading, spacing: 6) {
-                            MangaPageImage(url: url, onTap: {
+                            FullWidthPageImage(url: url, onTap: {
                                 DS.tick()
                                 onTapImage(url)
                             })

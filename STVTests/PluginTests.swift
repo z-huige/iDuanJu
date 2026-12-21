@@ -2,7 +2,7 @@ import XCTest
 import UIKit
 @testable import STV
 
-/// 1.5 plugin runtime: sandbox isolation, host API, manifest validation, bundled comic plugins (offline fixtures),
+/// 1.5 plugin runtime: sandbox isolation, host API, manifest validation,
 /// JM stripe unscramble, 苹果 CMS parsing and the minors content filter.
 final class PluginTests: XCTestCase {
 
@@ -295,9 +295,8 @@ final class PluginTests: XCTestCase {
     }
 
     func testNoBundledPluginsAndLocalPacksValidate() throws {
-        // Shipped app bundle must carry ZERO third-party .idjplugin bundles or built-in manga/video sources.
+        // Shipped app bundle must carry ZERO third-party .idjplugin bundles or built-in video sources.
         XCTAssertTrue(PluginInstaller.bundled().isEmpty, "STV/Resources/Plugins must not ship bundled third-party plugins")
-        XCTAssertTrue(MangaSourceID.builtins.isEmpty, "built-in third-party manga sources must be stripped")
         XCTAssertTrue(Sites.builtinSites.isEmpty, "built-in third-party video sites must be stripped")
 
         let dir = Self.localPluginsDir()
@@ -306,16 +305,11 @@ final class PluginTests: XCTestCase {
         guard !files.isEmpty else { return }
 
         var foundHongguo = false
-        let expectedComics: Set = [
-            "com.idj.bundled.manga18fx", "com.idj.bundled.komikindo", "com.idj.bundled.jm18comic",
-            "com.iduanju.comic.baozimh", "com.iduanju.comic.mangadex",
-        ]
         let expectedMusic: Set = [
             "com.iduanju.music.netease", "com.iduanju.music.qq",
             "com.iduanju.music.kugou", "com.iduanju.music.qishui",
             "com.iduanju.music.catalog",
         ]
-        var foundComics: Set<String> = []
         var foundMusic: Set<String> = []
         var foundNovels: Set<String> = []
         for f in files {
@@ -347,14 +341,12 @@ final class PluginTests: XCTestCase {
                 // SPEC_ZH §6.6: a novel plugin must export the reading chain; discovery is optional.
                 XCTAssertTrue(Set(p.exported).isSuperset(of: ["detail", "chapters", "content"]), "\(f.lastPathComponent): \(p.exported)")
                 XCTAssertFalse(p.manifest.adult)
-            } else {
-                if expectedComics.contains(p.manifest.id) { foundComics.insert(p.manifest.id) }
-                let last = p.manifest.type == .comic ? "pages" : "play"
-                XCTAssertTrue(Set(p.exported).isSuperset(of: ["home", "category", "search", "detail", last]), "\(f.lastPathComponent): \(p.exported)")
+            } else if p.manifest.type != .comic {
+                // Comic packs may still sit in local-plugins/; they validate on install but nothing runs them.
+                XCTAssertTrue(Set(p.exported).isSuperset(of: ["home", "category", "search", "detail", "play"]), "\(f.lastPathComponent): \(p.exported)")
             }
         }
         XCTAssertTrue(foundHongguo, "local-plugins/hongguo.idjplugin must be present and valid")
-        XCTAssertEqual(foundComics, expectedComics)
         XCTAssertEqual(foundMusic, expectedMusic)
         // local-plugins/ is gitignored; a novel pack is validated when present (SPEC_ZH §6.6).
         if !foundNovels.isEmpty {
@@ -580,93 +572,6 @@ final class PluginTests: XCTestCase {
         XCTAssertTrue(sub.plugins.isEmpty, "an explicitly empty idj1 subscription is still valid")
     }
 
-    // MARK: bundled comic plugins against saved pages (offline)
-
-    @MainActor func install(_ name: String) throws -> MangaSourceID {
-        let file = Self.localPluginsDir().appendingPathComponent("\(name).idjplugin")
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: file.path), "external local-plugins/\(name).idjplugin not present")
-        let data = try Data(contentsOf: file)
-        let pending = try PluginInstaller.prepare(bundle: data, origin: "test")
-        PluginRuntime.unload(pending.manifest.id)
-        try PluginStore.shared.commit(pending)
-        PluginStore.shared.setEnabled(pending.manifest.id, true)
-        return .plugin(pending.manifest.id)
-    }
-
-    @MainActor func testManga18fxPlugin() async throws {
-        PluginFixtures.responder = Self.responder([
-            "https://manga18fx.com/manga/secret-class-01/chapter": "manga18fx/chapter.html", "https://manga18fx.com/manga/": "manga18fx/detail.html",
-            "https://manga18fx.com/search": "manga18fx/search.html", "https://manga18fx.com/page/": "manga18fx/page2.html", "https://manga18fx.com/": "manga18fx/home.html"])
-        let src = try install("manga18fx")
-        let p = JSComicProvider(source: src)
-        let home = try await p.list(MangaCategory(id: JSComicProvider.homeID, title: ""), page: 1)
-        XCTAssertGreaterThan(home.items.count, 10)
-        XCTAssertTrue(home.items.allSatisfy { $0.cover.hasPrefix(PluginMedia.scheme) })
-        XCTAssertGreaterThan(p.categories.count, 5, "categories cached from home()")
-        let page2 = try await p.list(MangaCategory(id: "latest", title: ""), page: 2)
-        XCTAssertFalse(page2.items.isEmpty)
-        let s = try await p.search("love", page: 1)
-        XCTAssertFalse(s.items.isEmpty)
-        let d = try await p.detail(MangaItem(source: src, mangaId: "secret-class-01", title: "x", cover: ""))
-        XCTAssertEqual(d.item.title, "Secret Class")
-        XCTAssertGreaterThan(d.chapters.count, 10)
-        XCTAssertEqual(d.chapters.first?.chapterId, "secret-class-01/chapter-1", "old → new order")
-        let pages = try await p.pages(d.item, d.chapters[0])
-        XCTAssertGreaterThan(pages.count, 5)
-        let ref = try XCTUnwrap(PluginMedia.parse(pages[0]))
-        XCTAssertEqual(ref.url.host, "img01.manga18fx.com")
-        XCTAssertEqual(ref.headers["Referer"], "https://manga18fx.com/")
-        XCTAssertNil(ref.transform)
-    }
-
-    @MainActor func testKomikindoPlugin() async throws {
-        PluginFixtures.responder = Self.responder([
-            "https://komikindo.click/manga/?": "komikindo/list.html", "https://komikindo.click/manga/": "komikindo/detail.html",
-            "https://komikindo.click/?s=": "komikindo/search.html", "https://komikindo.click/ane-haha": "komikindo/chapter.html"])
-        let src = try install("komikindo")
-        let p = JSComicProvider(source: src)
-        let home = try await p.list(MangaCategory(id: JSComicProvider.homeID, title: ""), page: 1)
-        XCTAssertGreaterThan(home.items.count, 10)
-        XCTAssertTrue(home.hasMore)
-        let s = try await p.search("love", page: 1)
-        XCTAssertFalse(s.items.isEmpty)
-        let d = try await p.detail(MangaItem(source: src, mangaId: "ane-haha-kankei-kai-hiroyuki", title: "x", cover: ""))
-        XCTAssertEqual(d.chapters.count, 4)
-        XCTAssertEqual(d.chapters.first?.chapterId, "ane-haha-kankei-kai-hiroyuki-chapter-1")
-        XCTAssertEqual(d.status, "连载中")
-        let pages = try await p.pages(d.item, d.chapters[3])
-        XCTAssertGreaterThan(pages.count, 3)
-        let ref = try XCTUnwrap(PluginMedia.parse(pages[0]))
-        XCTAssertEqual(ref.url.scheme, "https", "http image URLs are upgraded")
-        XCTAssertEqual(ref.url.host, "linksaya.com")
-        XCTAssertEqual(ref.headers["Referer"], "https://komikindo.click/")
-    }
-
-    @MainActor func testJM18comicPluginWithScrambleDescriptor() async throws {
-        PluginFixtures.responder = Self.responder([
-            "https://18comic.ink/albums": "jm/albums.html", "https://18comic.ink/album/": "jm/album.html", "https://18comic.ink/photo/": "jm/photo.html",
-            "https://18comic.ink/search/": "jm/search.html", "https://jmcomicgo.org/": "jm/publish.html"])
-        let src = try install("jm18comic")
-        let p = JSComicProvider(source: src)
-        let home = try await p.list(MangaCategory(id: JSComicProvider.homeID, title: ""), page: 1)
-        XCTAssertGreaterThan(home.items.count, 20)
-        XCTAssertTrue(home.hasMore)
-        let d = try await p.detail(MangaItem(source: src, mangaId: "1254979", title: "x", cover: ""))
-        XCTAssertFalse(d.item.title.isEmpty)
-        XCTAssertGreaterThan(d.chapters.count, 5)
-        XCTAssertEqual(d.chapters.first?.chapterId, "1254979")
-        let pages = try await p.pages(d.item, d.chapters[0])
-        XCTAssertGreaterThan(pages.count, 10)
-        // Published algorithm (JMComic-Crawler-Python get_num): aid 1254979 ≥ 421926 → x = 8;
-        // md5("1254979" + "00001") ends in "9" → (57 % 8) * 2 + 2 = 4; "00002" ends in "b" → (98 % 8) * 2 + 2 = 6.
-        let segs = pages.prefix(3).map { (PluginMedia.parse($0)?.transform?["segments"] as? Int) ?? -1 }
-        XCTAssertEqual(segs, [4, 6, 4])
-        XCTAssertEqual(PluginMedia.parse(pages[0])?.transform?["type"] as? String, "stripes")
-        XCTAssertTrue(PluginMedia.parse(pages[0])?.url.host?.hasSuffix("18comic.ink") ?? false)
-    }
-
-    // MARK: JM stripes (native)
-
     func testStripePlanMatchesReferenceAlgorithm() {
         // Reference (Python decode_and_save) for h = 1003, num = 8: over = 3, move = 125.
         let plan = ImageStripes.plan(height: 1003, segments: 8)
@@ -805,35 +710,6 @@ final class PluginTests: XCTestCase {
         XCTAssertEqual(LocalHLSProxy.unwrapRoUdPNG(makeRoUdPNG(flag: 0x01, body: deflated)), m3u8)
         // 3. Non-PNG bytes pass through untouched
         XCTAssertEqual(LocalHLSProxy.unwrapRoUdPNG(m3u8), m3u8)
-    }
-
-    func testMangaProgressLWWDeleteAndResurrect() {
-        let m1 = MangaItem(source: .plugin("com.test.c"), mangaId: "m1", title: "漫画A", cover: "")
-        let m2 = MangaItem(source: .plugin("com.test.c"), mangaId: "m2", title: "漫画B", cover: "")
-        let p1 = MangaProgress(item: m1, chapterId: "c1", chapterTitle: "第1话", chapterIndex: 0, page: 3, pageCount: 10, updatedAt: Date(timeIntervalSince1970: 1.0))
-        let p2 = MangaProgress(item: m2, chapterId: "c2", chapterTitle: "第2话", chapterIndex: 1, page: 5, pageCount: 12, updatedAt: Date(timeIntervalSince1970: 1.5))
-
-        // Device A deleted m1 at t=2000ms; Device B syncs stale p1 (t=1000ms) -> must stay deleted
-        let (merged, meta) = MangaStore.mergeProgress(
-            local: [m1.id: p1, m2.id: p2],
-            localMeta: MangaProgressMeta(),
-            incoming: [m2.id: p2],
-            incomingMeta: MangaProgressMeta(deleted: [m1.id: 2000])
-        )
-        XCTAssertNil(merged[m1.id])
-        XCTAssertNotNil(merged[m2.id])
-        XCTAssertEqual(meta.deleted[m1.id], 2000)
-
-        // Reading m1 again at t=3000ms revives it cleanly and clears the older tombstone
-        let p1New = MangaProgress(item: m1, chapterId: "c3", chapterTitle: "第3话", chapterIndex: 2, page: 1, pageCount: 8, updatedAt: Date(timeIntervalSince1970: 3.0))
-        let (revived, metaRevived) = MangaStore.mergeProgress(
-            local: [m1.id: p1New, m2.id: p2],
-            localMeta: meta,
-            incoming: [m2.id: p2],
-            incomingMeta: MangaProgressMeta(deleted: [m1.id: 2000])
-        )
-        XCTAssertEqual(revived[m1.id]?.chapterId, "c3")
-        XCTAssertNil(metaRevived.deleted[m1.id])
     }
 
     func testSearchResultGrouperNormalizesAndPreservesSeasons() {
@@ -1325,7 +1201,7 @@ final class PluginTests: XCTestCase {
         )
         let flvStream = try XCTUnwrap(flvResolved.streams.first)
         XCTAssertEqual(flvStream.format, "video/x-flv")
-        XCTAssertEqual(MediaContainer.of(URL(string: flvStream.url)!, stream: flvStream), .ffmpeg)
+        XCTAssertEqual(MediaContainer.of(URL(string: flvStream.url)!, stream: flvStream), .unsupported)
     }
 
     // MARK: Cloudflare visible verification

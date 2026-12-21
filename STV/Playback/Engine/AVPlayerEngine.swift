@@ -3,10 +3,9 @@ import AVKit
 import MediaPlayer
 import UIKit
 
-/// The system player: every source shape (incl. the resource-loader AES path and CENC files), the
-/// fallback when AetherEngine cannot open an episode.
+/// The system player: the app's only playback core, every source shape (incl. the resource-loader
+/// AES path and CENC files).
 @MainActor final class AVPlayerEngine: PlayerEngine {
-    let kind = PlayerEngineKind.avplayer
     var onFailed: ((Error?) -> Void)?
     var onEnded: (() -> Void)?
     var onSeamlessAdvance: ((Int) -> Void)?
@@ -84,8 +83,6 @@ import UIKit
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let mediaResetObserver { NotificationCenter.default.removeObserver(mediaResetObserver) }
     }
-
-    func supports(_ src: PlaybackCoordinator.Source) -> Bool { true }
 
     private func buildPreparedItem(_ src: PlaybackCoordinator.Source, stream: HGStream?, title: String) -> (item: AVPlayerItem, expectsVideo: Bool, isHLS: Bool, isLocalFile: Bool)? {
         guard let item = PlaybackCoordinator.makeItem(src, stream: stream) else { return nil }
@@ -299,7 +296,7 @@ import UIKit
     private var isHLSItem = false
 
     /// AVPlayer only supports normal A/V playback up to 2.0×; above 2.0× HLS either stalls (`canPlayFastForward == false`)
-    /// or enters silent I-frame trick play (keyframe slideshow). Clamp when MPV handover is unavailable (e.g. PiP).
+    /// or enters silent I-frame trick play (keyframe slideshow), so clamp there.
     private func safeAVRate(_ rate: Double) -> Float {
         guard rate > 2.0 else { return Float(rate) }
         if isHLSItem { return 2.0 }
@@ -524,7 +521,7 @@ import UIKit
     func tech(stream: HGStream?) async -> PlayerTech {
         guard let item = player.currentItem else { return PlayerTech() }
         var t = await PlayerTech.read(item, stream: stream)
-        t.engine = kind.short
+        t.engine = "AVPlayer"
         if audioGroup == nil, legibleGroup == nil, let item = player.currentItem { await refreshTracks(item) }
         return t
     }

@@ -562,7 +562,7 @@ struct NovelReviewSheet: View {
     }
 }
 
-// MARK: - Inline Image & Manga Chapter Decoder
+// MARK: - Inline Image Chapter Decoder
 
 enum NovelChapterSegment: Identifiable, Hashable {
     case text(Int, String)

@@ -16,22 +16,10 @@ extension PlaybackCoordinator {
         let r = Self.nearestStep(rate)
         let clamped = min(r, engine.maxRate)
         playbackRate = clamped
-        // AVPlayer only renders normal audio + full-frame video up to 2.0×; above 2.0× (`2.5×`, `3.0×`) seamlessly
-        // hand over to MPV (`libmpv` + `scaletempo2` + `framedrop=vo`) when in Auto mode so locked AVPlayer stays locked.
-        if clamped > 2.0, suppliedEngine == nil, engine.kind == .avplayer,
-           !PlayerEngineSettings.isLocked(),
-           !pipActive, !continuePiP, !backgrounded,
-           let i = current, readyIndex == i,
-           let src = openedSource ?? prepared[i],
-           !(attempts[i]?.engines.contains(.mpv) ?? false),
-           mpv?.supports(src) == true {
-            let pos = max(0, seekHold?.target ?? engine.currentTime)
-            if pos > 0.05 { carryPosition = (i, pos) }
-            activate(i)
-            return
-        }
-        if clamped > 2.0, suppliedEngine == nil, engine.kind == .avplayer, PlayerEngineSettings.preferred == .avplayer {
-            notice = "已锁定系统播放器，部分片源最高支持 2.0×"
+        // The system player only renders normal audio + full-frame video up to 2.0×; above that some
+        // sources are clamped to 2.0× by the engine (see AVPlayerEngine.safeAVRate).
+        if clamped > 2.0, suppliedEngine == nil {
+            notice = "系统播放器部分片源最高支持 2.0×"
         }
         if wantsPlayback, !interrupted, readyIndex != nil { engine.setRate(clamped) }
     }
@@ -115,7 +103,6 @@ extension PlaybackCoordinator {
         }
         let target = i + 1
         guard let src = prepared[target] else { return }
-        guard engine.supports(src) else { return }
         let nextContainer: MediaContainer = {
             switch src {
             case .file(let u), .direct(let u):
@@ -128,8 +115,8 @@ extension PlaybackCoordinator {
                 return known != .unknown ? known : (probed[u.absoluteString] ?? .unknown)
             }
         }()
-        // Only queue into the active engine if the same engine would be chosen for `i + 1`.
-        guard chooseEngine(target, src, nextContainer)?.kind == engine.kind else { return }
+        // Never queue a format the system player cannot open; activate() will toast about it instead.
+        guard SystemPlayerSupport.unsupportedFormatName(chosen[target], container: nextContainer) == nil else { return }
         let title = detail?.title ?? series.title
         if engine.enqueueNext(src, stream: chosen[target], index: target, title: title) {
             queuedNextIndex = target
@@ -154,7 +141,7 @@ extension PlaybackCoordinator {
         lastAdvanceWasAuto = autoAdvance
         lastTransitionKind = prevIndex == nil ? .initial : (autoAdvance ? .seamlessAuto : .manual)
         transitionSequence &+= 1
-        // Fast path: manual swipe directly to an already-queued `i + 1` in AVQueuePlayer / MPV playlist.
+        // Fast path: manual swipe directly to an already-queued `i + 1` in the AVQueuePlayer.
         if !autoAdvance, let prevIndex, index == prevIndex + 1,
            queuedNextIndex == index, engine.advanceToQueuedNext(expectedIndex: index) {
             completeQueuedAdvance(to: index, autoAdvance: false, prevDuration: prevDur)
@@ -195,7 +182,6 @@ extension PlaybackCoordinator {
         nextPrepared = false
         seekHold = nil
         clockAnchor = nil
-        earlyEnd = nil
         finaleEnded = false
         errors[nextIndex] = nil
         verifyTargets[nextIndex] = nil
@@ -255,7 +241,7 @@ extension PlaybackCoordinator {
     private func bindEngineLifecycleCallbacks(for i: Int, src: Source, container: MediaContainer, engine next: PlayerEngine, token: UUID) {
         next.onFailed = { [weak self, weak next] err in
             guard let self, let next, self.activation == token, self.engine === next else { return }
-            self.playbackFailed(i, src: src, container: container, engine: next.kind, error: err)
+            self.playbackFailed(i, src: src, container: container, error: err)
         }
         next.onSeamlessAdvance = { [weak self, weak next] nextIndex in
             guard let self, let next, self.activation == token, self.engine === next, self.current == i else { return }
@@ -263,7 +249,6 @@ extension PlaybackCoordinator {
         }
         next.onEnded = { [weak self, weak next] in
             guard let self, let next, self.activation == token, self.engine === next, self.current == i else { return }
-            if self.reopenAfterEarlyEnd(i, next) { return }
             if self.replay != nil {
                 self.notice = "回看结束，已返回直播"
                 self.backToLive()
@@ -277,7 +262,7 @@ extension PlaybackCoordinator {
                     self.attempts[i] = a
                     self.activate(i)
                 } else {
-                    self.playbackFailed(i, src: src, container: container, engine: next.kind, error: URLError(.networkConnectionLost))
+                    self.playbackFailed(i, src: src, container: container, error: URLError(.networkConnectionLost))
                 }
                 return
             }
@@ -331,14 +316,7 @@ extension PlaybackCoordinator {
         openedContainer = .unknown
         finaleEnded = false
         if pipActive { continuePiP = true }
-        let releasingOtherProxy = prefetchTokens.contains { isLive ? $0.key != i : ($0.key != i && $0.key != i + 1) }
-        if engine.kind == .mpv, releasingOtherProxy {
-            // Stop MPV before releasing a stale loopback proxy token so FFmpeg's readahead/reconnect
-            // loop never hits a dead 127.0.0.1 token and emits a spurious END_FILE error during episode swipe.
-            engine.stop()
-        } else {
-            engine.pause()
-        }
+        engine.pause()
         clock.update { $0 = PlaybackSample(duration: isLive ? 0 : Double(episodes[i].duration)) }
         for k in tasks.keys where isLive ? k != i : (k != i && k != i + 1) {
             tasks.removeValue(forKey: k)?.cancel()
@@ -379,15 +357,21 @@ extension PlaybackCoordinator {
                 guard activation == token else { return }
                 openedSource = src
                 openedContainer = container
-                // Activate the playback audio session BEFORE initializing MPV (`ao=audiounit`) or loading/seeking
-                // an AVPlayerItem at `start > 0` (e.g. resuming from Favorites/History) so audio routing is live.
+                // Activate the playback audio session BEFORE loading/seeking an AVPlayerItem at
+                // `start > 0` (e.g. resuming from Favorites/History) so audio routing is live.
                 activateAudioSession()
-                guard let next = chooseEngine(i, src, container) else {
-                    playbackFailed(i, src: src, container: container, engine: PlayerEngineSettings.preferred, error: AVError(.formatUnsupported), stalled: false)
+                // System player only: a format it cannot open gets a toast up front instead of a
+                // load timeout. The failover ladder still tries another stream / line when there is one.
+                if suppliedEngine == nil,
+                   let format = SystemPlayerSupport.unsupportedFormatName(chosen[i], container: container) {
+                    notice = format.isEmpty ? "该片源格式系统播放器不支持" : "该片源格式（\(format)）系统播放器不支持"
+                    playbackFailed(i, src: src, container: container, error: AVError(.formatUnsupported), stalled: false)
                     return
                 }
+                let next: PlayerEngine = suppliedEngine ?? av
                 if let av = next as? AVPlayerEngine { av.prefersLowLatency = isLive }
-                switchEngine(to: next)
+                engine.fill = fill
+                bindTransportRequests(engine)
                 audioOptions = []; subtitleOptions = []; audioSelected = nil; subtitleSelected = nil
                 attachExternalSubtitles(for: i)
                 if case .file(let localURL) = src, firstFrames[i] == nil {
@@ -416,21 +400,18 @@ extension PlaybackCoordinator {
                 // Tell the core what a nameless address carries (the panel keeps comparing the untouched `chosen`).
                 var opened = chosen[i]
                 if case .remote(let u, _) = src, MediaContainer.of(u, stream: opened) == .unknown, let mime = container.mime { opened?.format = mime }
-                if next.kind == .mpv { MPVPlayerEngine.loadTimeout = hasAlternative(i, src: src) ? (series.source.isDynamic ? patience : 10) : 25 }
                 do {
                     try await next.load(src, stream: opened, start: start, title: title)
                 } catch is CancellationError {
                     return
                 } catch {
                     guard activation == token else { return }
-                    var silent = false
-                    if series.source.isDynamic, let f = error as? MPVPlayerEngine.Failure, case .timeout = f { silent = true }
-                    playbackFailed(i, src: src, container: container, engine: next.kind, error: error, stalled: silent)
+                    playbackFailed(i, src: src, container: container, error: error, stalled: false)
                     return
                 }
                 guard activation == token else { return }
                 #if DEBUG
-                NSLog("%@", "[STV] item prepared engine=\(next.kind.short) src=\(String(describing: src).prefix(120))")
+                NSLog("%@", "[STV] item prepared src=\(String(describing: src).prefix(120))")
                 #endif
                 next.muted = muted
                 readyIndex = i
@@ -494,7 +475,7 @@ extension PlaybackCoordinator {
                 waited += 0.5
                 guard waited >= patience else { continue }
                 if waited >= 30 || self.hasAlternative(i, src: src) {
-                    self.playbackFailed(i, src: src, container: self.openedContainer, engine: self.engine.kind, error: URLError(.timedOut), stalled: true)
+                    self.playbackFailed(i, src: src, container: self.openedContainer, error: URLError(.timedOut), stalled: true)
                     return
                 }
             }
@@ -502,7 +483,6 @@ extension PlaybackCoordinator {
     }
 
     func hasAlternative(_ i: Int, src: Source) -> Bool {
-        if canTryOtherEngine(i, src, openedContainer) { return true }
         let a = attempts[i] ?? Attempts()
         guard a.switches < Self.maxAutoSwitches else { return false }
         return nextStream(i) != nil || nextLine(i) != nil || !series.source.isDynamic && Self.canBypassProxy(src, stream: chosen[i]) && !bypassProxy.contains(i)
@@ -514,7 +494,6 @@ extension PlaybackCoordinator {
         guard series.source.isDynamic, sourceResolver == nil, replay == nil, let at = resolvedAt[i],
               at < openedAt || Date().timeIntervalSince(at) > 60 else { return false }
         dropAddress(i)
-        attempts[i]?.engines = []
         activate(i)
         return true
     }
@@ -529,35 +508,17 @@ extension PlaybackCoordinator {
         chosen[i] = nil
     }
 
-    /// MPV reports a connection that died as the end of the file: it is reopened where it stopped instead of moving on. A file
-    /// that really is shorter than it claims ends at the same place again.
-    func reopenAfterEarlyEnd(_ i: Int, _ core: PlayerEngine) -> Bool {
-        let at = core.currentTime, end = core.duration
-        guard core.kind == .mpv, !isLive, Self.endsEarly(at: at, of: end), earlyEnd.map({ $0.index != i || abs($0.at - at) > 5 }) ?? true else { return false }
-        earlyEnd = (i, at)
-        attempts[i, default: Attempts()].failures += 1
-        if attempts[i, default: Attempts()].failures > Self.maxFailures {
-            fail(i, error: URLError(.networkConnectionLost), stalled: false)
-        } else {
-            carryPosition = (i, at)
-            activate(i)
-        }
-        return true
-    }
-
-    nonisolated static func endsEarly(at: Double, of end: Double) -> Bool { end > 0 && at.isFinite && at < end - max(10, end * 0.03) }
-
     func nextStream(_ i: Int, preferLowerThan failed: HGStream? = nil) -> HGStream? {
         guard let all = streams[i], all.count > 1 else { return nil }
         let tried = attempts[i]?.streams ?? []
         let candidates = all.filter { $0 != chosen[i] && !tried.contains($0.id) }
         guard !candidates.isEmpty else { return nil }
         if let failed {
-            let failedRank = PlayerEngineSettings.resolutionRank(failed)
+            let failedRank = SystemPlayerSupport.resolutionRank(failed)
             if failedRank > 0 {
                 let lower = candidates
-                    .filter { let r = PlayerEngineSettings.resolutionRank($0); return r > 0 && r < failedRank }
-                    .sorted { PlayerEngineSettings.resolutionRank($0) > PlayerEngineSettings.resolutionRank($1) }
+                    .filter { let r = SystemPlayerSupport.resolutionRank($0); return r > 0 && r < failedRank }
+                    .sorted { SystemPlayerSupport.resolutionRank($0) > SystemPlayerSupport.resolutionRank($1) }
                 if let bestLower = lower.first { return bestLower }
             }
         }
@@ -575,7 +536,7 @@ extension PlaybackCoordinator {
         guard a.switches < Self.maxAutoSwitches, let next = nextLine(i) else { return false }
         a.switches += 1
         a.lines.insert(lineIndex)
-        a.streams = []; a.engines = []
+        a.streams = []
         attempts[i] = a
         notice = "「\(lines[lineIndex].name)」不可用，已切换到「\(lines[next].name)」"
         selectLine(next, automatic: true)
@@ -684,89 +645,19 @@ extension PlaybackCoordinator {
         return UIImage(cgImage: cg)
     }
 
-    nonisolated static func streamHost(src: Source, stream: HGStream?) -> String {
-        if let raw = stream?.url, let u = URL(string: raw), let h = u.host, !h.isEmpty, h != "127.0.0.1", h != "localhost" {
-            return h.lowercased()
-        }
-        let u: URL? = {
-            switch src {
-            case .file: return nil
-            case .direct(let u), .remote(let u, _): return u
-            case .stream(_, let s): return URL(string: s)
-            }
-        }()
-        if let h = u?.host, !h.isEmpty, h != "127.0.0.1", h != "localhost" { return h.lowercased() }
-        return ""
-    }
-
-    private func engineOrder(for i: Int, src: Source, container: MediaContainer, preferred: PlayerEngineKind = PlayerEngineSettings.preferred) -> [PlayerEngineKind] {
-        if preferred == .auto, !isLive, playbackRate > 2.0, !pipActive, !continuePiP, !backgrounded {
-            return [.mpv, .avplayer]
-        }
-        let stream = chosen[i]
-        let preferMPV = preferred == .auto && PlayerEngineSettings.shouldPreferMPVFromMemory(
-            sourceKey: series.source.rawValue,
-            host: Self.streamHost(src: src, stream: stream),
-            stream: stream
-        )
-        return PlayerEngineSettings.order(container, preferred: preferred, stream: stream, preferMPV: preferMPV)
-    }
-
-    /// First core of the preferred order that takes the source and has not failed on it (see `PlayerEngineSettings.order`).
-    /// Returns `nil` when the user locked a core that cannot open `src` (so failover downgrades or errors without crossing cores).
-    func chooseEngine(_ i: Int, _ src: Source, _ container: MediaContainer) -> PlayerEngine? {
-        if let suppliedEngine { return suppliedEngine }
-        let failed = attempts[i]?.engines ?? []
-        let preferred = PlayerEngineSettings.preferred
-        let order = engineOrder(for: i, src: src, container: container, preferred: preferred)
-        for kind in order where !failed.contains(kind) {
-            if kind == .avplayer { return av }
-            if let m = mpv, m.supports(src) { return m }
-        }
-        return preferred == .auto ? av : nil
-    }
-
-    func canTryOtherEngine(_ i: Int, _ src: Source, _ container: MediaContainer) -> Bool {
-        guard suppliedEngine == nil else { return false }
-        let preferred = PlayerEngineSettings.preferred
-        guard !PlayerEngineSettings.isLocked(preferred) else { return false }
-        let failed = attempts[i]?.engines ?? []
-        return engineOrder(for: i, src: src, container: container, preferred: preferred).contains { kind in
-            guard !failed.contains(kind) else { return false }
-            return kind == .avplayer || (mpv?.supports(src) ?? false)
-        }
-    }
-
-    func switchEngine(to next: PlayerEngine) {
-        if next !== engine {
-            engine.onFailed = nil; engine.onEnded = nil
-            engine.onSeamlessAdvance = nil
-            engine.onPlaybackRequested = nil
-            engine.clearQueuedNext()
-            engine.stop()
-            engine = next
-            audioSessionActive = false
-        }
-        engine.fill = fill
-        bindTransportRequests(engine)
-        if engineKind != next.kind { engineKind = next.kind }
-    }
-
-    /// Fallback ladder: the other core on the same source → a fresh address → straight from the CDN (loopback-proxied source,
-    /// fresh resolve) → next stream (画质 / 播放源) → next 线路 → error with the code. When AVPlayer stalls before showing a frame,
-    /// MPVKit still gets one chance on the same source before refreshing or switching lines.
-    func playbackFailed(_ i: Int, src: Source, container: MediaContainer, engine kind: PlayerEngineKind, error: Error?, stalled: Bool = false) {
-        let hadFirstFrame = hasFirstFrame
+    /// Fallback ladder: a fresh address → straight from the CDN (loopback-proxied source, fresh resolve) →
+    /// next stream (画质 / 播放源) → next 线路 → error with the code. A format the system player cannot
+    /// decode ends with a toast saying so (see `fail`).
+    func playbackFailed(_ i: Int, src: Source, container: MediaContainer, error: Error?, stalled: Bool = false) {
         readyIndex = nil
         hasFirstFrame = false
         waitingForMedia = false
         watchdog?.cancel()
         var a = attempts[i] ?? Attempts()
-        a.engines.insert(kind)
         a.failures += 1
         attempts[i] = a
         #if DEBUG
-        NSLog("%@", "[STV] playback failed engine=\(kind.short) stalled=\(stalled) \(error?.localizedDescription ?? "-")")
+        NSLog("%@", "[STV] playback failed stalled=\(stalled) \(error?.localizedDescription ?? "-")")
         #endif
         guard a.failures <= Self.maxFailures else { return fail(i, error: error, stalled: stalled) }
         let loopback = Self.isLoopback(src)
@@ -786,7 +677,6 @@ extension PlaybackCoordinator {
                     _ = LocalHLSProxy.shared.ensureListening()
                     if let tok = prefetchTokens.removeValue(forKey: i) { LocalHLSProxy.shared.release(tok) }
                     prepared[i] = nil
-                    attempts[i]?.engines = []
                     let pos = max(0, seekHold?.target ?? engine.currentTime)
                     if !isLive, pos > 0.05 { carryPosition = (i, pos) }
                     activate(i)
@@ -794,24 +684,8 @@ extension PlaybackCoordinator {
                 }
             }
         }
-        let preferred = PlayerEngineSettings.preferred
-        let locked = PlayerEngineSettings.isLocked(preferred)
         let sourceDead = !loopback && Self.sourceIsDead(error)
         let decoderFailed = !sourceDead && Self.isDecoderFailure(error)
-        let avStalledBeforeFirstFrame = stalled && kind == .avplayer && !hadFirstFrame
-        if !locked, kind == .avplayer, !sourceDead, (decoderFailed || avStalledBeforeFirstFrame) {
-            PlayerEngineSettings.rememberAVPlayerDecoderFailure(
-                sourceKey: series.source.rawValue,
-                host: Self.streamHost(src: src, stream: chosen[i]),
-                stream: chosen[i]
-            )
-        }
-        if (!stalled && !sourceDead) || avStalledBeforeFirstFrame, canTryOtherEngine(i, src, container) {
-            let pos = max(0, seekHold?.target ?? engine.currentTime)
-            if !isLive, pos > 0.05 { carryPosition = (i, pos) }
-            activate(i)
-            return
-        }
         if !stalled && !decoderFailed, refreshAddress(i) { return }
         // a dynamic source that is silent or gone is so without the proxy as well
         let hopeless = series.source.isDynamic && (stalled || sourceDead && hasAlternative(i, src: src))
@@ -826,19 +700,17 @@ extension PlaybackCoordinator {
                 chosen[i] = cur
             }
             dropAddress(i)
-            attempts[i]?.engines = []
             activate(i)
             return
         }
         let failedStream = chosen[i]
-        if a.switches < Self.maxAutoSwitches, let next = nextStream(i, preferLowerThan: (decoderFailed || locked) ? failedStream : nil) {
+        if a.switches < Self.maxAutoSwitches, let next = nextStream(i, preferLowerThan: decoderFailed ? failedStream : nil) {
             a.switches += 1
-            a.engines = []
             if let c = failedStream { a.streams.insert(c.id) }
             attempts[i] = a
             let nextLabel = next.quality ?? "其他画质"
-            if decoderFailed || (locked && !sourceDead && !stalled) {
-                let prevLabel = failedStream?.quality ?? (PlayerEngineSettings.isHighResolution4K(failedStream) ? "4K" : "当前画质")
+            if decoderFailed {
+                let prevLabel = failedStream?.quality ?? (SystemPlayerSupport.isHighResolution4K(failedStream) ? "4K" : "当前画质")
                 notice = "\(prevLabel) 当前播放器不支持，已自动切换至 \(nextLabel)"
             } else {
                 notice = "播放失败，已切换到「\(nextLabel)」"
@@ -847,10 +719,10 @@ extension PlaybackCoordinator {
             return
         }
         if switchLine(after: i) { return }
-        fail(i, error: error, stalled: stalled, lockedDecoderMismatch: locked && suppliedEngine == nil && (decoderFailed || (!sourceDead && !stalled)))
+        fail(i, error: error, stalled: stalled, decoderMismatch: suppliedEngine == nil && (decoderFailed || (!sourceDead && !stalled)))
     }
 
-    func fail(_ i: Int, error: Error?, stalled: Bool, lockedDecoderMismatch: Bool = false) {
+    func fail(_ i: Int, error: Error?, stalled: Bool, decoderMismatch: Bool = false) {
         activation = UUID()   // whatever is still opening does not matter any more
         clearQueuedNextItem()
         readyIndex = nil
@@ -862,17 +734,18 @@ extension PlaybackCoordinator {
         // another 画质 may be picked from the list that is still there
         resolvedAt[i] = at
         wanted[i] = nil
-        if lockedDecoderMismatch {
-            errors[i] = "当前已锁定\(PlayerEngineSettings.preferred.label)，暂不支持该画质或格式（可在设置中切回「自动」）"
+        if decoderMismatch {
+            notice = "该片源格式系统播放器不支持"
+            errors[i] = "该片源格式系统播放器不支持，请换一个画质或线路"
         } else {
             errors[i] = stalled ? "长时间没有画面，请换一个画质或线路" : Self.failureText(error)
         }
         cancelPiPHandover()
     }
 
-    /// The address itself is gone (DNS, refused, offline, 401/403/404): another core would ask the same server the same question.
-    /// Timeouts and generic bad-server-response (`Range: bytes=0-1` 400/416 rejections on AVPlayer) are intentionally excluded
-    /// so MPVKit's FFmpeg demuxer can still attempt the same source once.
+    /// The address itself is gone (DNS, refused, offline, 401/403/404): retrying asks the same server the same question.
+    /// Timeouts and generic bad-server-response (`Range: bytes=0-1` 400/416 rejections) are intentionally excluded
+    /// so a fresh address / direct-from-CDN retry still gets a chance.
     nonisolated static func sourceIsDead(_ e: Error?) -> Bool {
         guard let ns = e as NSError? else { return false }
         let dead: Set<Int> = [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost,
@@ -907,7 +780,7 @@ extension PlaybackCoordinator {
     #if DEBUG
     func simulateWatchdogStallForTesting() {
         guard let i = current, let src = openedSource ?? prepared[i] else { return }
-        playbackFailed(i, src: src, container: openedContainer, engine: engine.kind, error: URLError(.timedOut), stalled: true)
+        playbackFailed(i, src: src, container: openedContainer, error: URLError(.timedOut), stalled: true)
     }
     #endif
 
@@ -941,9 +814,14 @@ extension PlaybackCoordinator {
             // Never open a competing second connection to a remote CDN MP4 (breaks single-connection rate-limited CDNs like 91Porn).
             return nil
         case .stream(let loader, let s):
-            guard let u = URL(string: s), !MPVPlayerEngine.isPlaylist(u) else { return nil }
+            guard let u = URL(string: s), !Self.isPlaylistURL(u) else { return nil }
             return AVURLAsset(url: u, options: ["AVURLAssetHTTPHeaderFieldsKey": loader.headers])
         }
+    }
+
+    nonisolated static func isPlaylistURL(_ u: URL) -> Bool {
+        let p = u.path.lowercased()
+        return p.hasSuffix(".m3u8") || p.hasSuffix("p.m3u8") || p.contains("/m3u8/")
     }
 
     func prepare(_ i: Int) async throws -> Source {
@@ -1014,7 +892,7 @@ extension PlaybackCoordinator {
                 return .file(u)
             case .mp4Clear where bypass || Catalog.effectiveSource(for: series.source).pluginID != nil:
                 // Direct-declared plugins route progressive MP4 through loopback proxy (budget=0, direct=true)
-                // so AVPlayer/MPV bypasses system HTTP/SOCKS proxy; other plugin MP4s play directly.
+                // so AVPlayer bypasses the system HTTP/SOCKS proxy; other plugin MP4s play directly.
                 if !bypass, self?.prefersDirectSource == true,
                    let p = LocalHLSProxy.shared.mp4URL(s.url, headers: s.headers, budget: 0, direct: true),
                    let pu = URL(string: p) {
@@ -1035,8 +913,8 @@ extension PlaybackCoordinator {
                 if budget > 0, let proxied = await self?.prebuffered(s, budget: budget, index: i) { return proxied }
                 if !bypass, s.kind == .hls || s.kind == .hlsAES {
                     // Route HLS (clear & AES-128) through the loopback HTTP proxy so AVPlayer plays a standard
-                    // http://127.0.0.1 playlist (avoiding iOS 16 AVAssetResourceLoaderDelegate + custom-scheme crashes)
-                    // and MPVKit can also play encrypted HLS with custom headers.
+                    // http://127.0.0.1 playlist (avoiding iOS 16 AVAssetResourceLoaderDelegate + custom-scheme
+                    // crashes) and encrypted HLS keeps its custom headers.
                     if LocalHLSProxy.token(of: s.url) != nil, let u = URL(string: s.url) {
                         if LocalHLSProxy.shared.isLiveProxyURL(u) { return .direct(u) }
                         if let rawUpstream = LocalHLSProxy.upstreamURL(of: s.url),

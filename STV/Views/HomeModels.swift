@@ -37,8 +37,6 @@ enum HomeSource: Hashable, Identifiable {
     case discoverEmpty
     /// Telegram 频道 feed (not a drama source; its page is `ChannelFeedView`).
     case channels
-    /// 漫画 (MangaHomeView).
-    case manga
     /// 小说 (NovelHomeView: local TXT / EPUB bookshelf).
     case novel
     /// Stable unique identity (never collides even when a plugin shares a display name with a built-in source).
@@ -50,7 +48,6 @@ enum HomeSource: Hashable, Identifiable {
         case .site(let s): "site:" + s.rawValue
         case .discoverEmpty: "builtin:discover-empty"
         case .channels: "builtin:channels"
-        case .manga: "builtin:manga"
         case .novel: "builtin:novel"
         }
     }
@@ -63,7 +60,6 @@ enum HomeSource: Hashable, Identifiable {
         case .site(let s): s.label
         case .discoverEmpty: "发现"
         case .channels: "频道"
-        case .manga: "漫画"
         case .novel: "小说"
         }
     }
@@ -76,7 +72,7 @@ enum HomeSource: Hashable, Identifiable {
         case .huangguo: [.huangguo(.video), .huangguo(.legacy)]
         case .ai: SourceGate.shared.showHuangguo ? [.hongguo(.ai), .huangguo(.ai)] : [.hongguo(.ai)]
         case .site(let s): [.site(s)]
-        case .discoverEmpty, .channels, .manga, .novel: []
+        case .discoverEmpty, .channels, .novel: []
         }
     }
     var isImported: Bool {
@@ -86,7 +82,7 @@ enum HomeSource: Hashable, Identifiable {
     var categoryTag: String {
         switch self {
         case .hongguo, .huangguo, .ai: return "内置"
-        case .discoverEmpty, .channels, .manga, .novel: return "功能"
+        case .discoverEmpty, .channels, .novel: return "功能"
         case .site(let s):
             if s.isLivePlugin { return "直播" }
             if s.pluginID != nil { return "插件" }
@@ -102,7 +98,6 @@ enum HomeSource: Hashable, Identifiable {
         }
         var list: [HomeSource] = sites.isEmpty ? [.discoverEmpty] : sites.map { .site($0) }
         if g.showChannelsTab { list.append(.channels) }
-        if g.showMangaTab { list.append(.manga) }
         return list
     }
     /// Every enabled source/feature tab eligible for Home, including ones folded off the top strip.

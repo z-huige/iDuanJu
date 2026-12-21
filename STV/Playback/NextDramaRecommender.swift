@@ -146,7 +146,7 @@ actor NextDramaRecommender {
 
     private static func genreOf(tags: [String], title: String) -> HGRankGenre {
         let all = tags + [title]
-        if all.contains(where: { $0.contains("漫剧") || $0.contains("动漫") || $0.contains("漫画") || $0.contains("国漫") }) {
+        if all.contains(where: { $0.contains("漫剧") || $0.contains("动漫") || $0.contains("国漫") }) {
             return .comic
         }
         if tags.contains(where: { $0.caseInsensitiveCompare("AI") == .orderedSame || $0.hasPrefix("AI") }) || title.contains("AI") {

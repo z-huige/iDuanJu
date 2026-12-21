@@ -35,7 +35,7 @@ extension PlaybackCoordinator {
             startTimer()
             // An explicit play wins over a stale interruption: iOS does not promise an `.ended` (another app's
             // audio, PiP interrupted by another app), and waiting for it left ▶ dead until the player was reopened.
-            if !isLive, duration > 0, engine.currentTime >= duration - 0.15, engine.kind == .avplayer { seek(fraction: 0) }
+            if !isLive, duration > 0, engine.currentTime >= duration - 0.15 { seek(fraction: 0) }
             play()
         } else if let current, errors[current] != nil {
             startTimer()
@@ -263,14 +263,13 @@ extension PlaybackCoordinator {
         if s.width > 0, s != videoSize { videoSize = s }
         if !hasFirstFrame, let i = readyIndex, let src = openedSource, engine.droppedVideoTrack {
             if !isLive, t > 0.05 { carryPosition = (i, t) }
-            playbackFailed(i, src: src, container: openedContainer, engine: engine.kind, error: AVError(.decoderNotFound), stalled: false)
+            playbackFailed(i, src: src, container: openedContainer, error: AVError(.decoderNotFound), stalled: false)
             return
         }
         if !hasFirstFrame, (!waiting && !stopped && engine.hasRenderedFrame)
             || (!waiting && !stopped && openedContainer == .audio && t > startPosition + 0.15) {
             hasFirstFrame = true
             watchdog?.cancel()
-            if let i = readyIndex { attempts[i]?.engines = [] }
         }
         // Mid-playback black-screen watchdog (#87): if audio/clock keeps advancing while the inline video surface
         // lost its compositor or video track, rebuild the surface in-place first, then failover at the same timestamp.
@@ -284,19 +283,15 @@ extension PlaybackCoordinator {
                 blackScreenSeconds = 0
                 surfaceRecoveryAttempted = false
                 if !isLive { carryPosition = (i, t) }
-                if canTryOtherEngine(i, src, openedContainer) || PlayerEngineSettings.isLocked() {
-                    playbackFailed(i, src: src, container: openedContainer, engine: engine.kind, error: AVError(.decoderNotFound), stalled: false)
+                var a = attempts[i] ?? Attempts()
+                a.failures += 1
+                attempts[i] = a
+                if a.failures <= Self.maxFailures {
+                    save(force: true)
+                    engine.stop()
+                    activate(i)
                 } else {
-                    var a = attempts[i] ?? Attempts()
-                    a.failures += 1
-                    attempts[i] = a
-                    if a.failures <= Self.maxFailures {
-                        save(force: true)
-                        engine.stop()
-                        activate(i)
-                    } else {
-                        playbackFailed(i, src: src, container: openedContainer, engine: engine.kind, error: AVError(.decoderNotFound), stalled: false)
-                    }
+                    playbackFailed(i, src: src, container: openedContainer, error: AVError(.decoderNotFound), stalled: false)
                 }
                 return
             }

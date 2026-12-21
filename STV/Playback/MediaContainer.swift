@@ -1,11 +1,12 @@
 import Foundation
 
 /// What a media address carries, decided from the source's MIME hint, the URL, or (last) its first bytes.
-/// This picks the playback core: AVFoundation for what it can open, MPV for everything else.
+/// Playback is the system player only, so anything AVFoundation cannot open is `.unsupported` / `.dash`
+/// and the player says so instead of trying to load it.
 enum MediaContainer: String, Sendable {
     case hls, dash, mp4, audio
-    /// Formats and protocols only MPV (FFmpeg) opens: FLV, MKV, MPEG-TS, WebM, AVI, RTMP, RTSP…
-    case ffmpeg
+    /// Formats and protocols the system player cannot open: FLV, MKV, MPEG-TS, WebM, AVI, RTMP, RTSP…
+    case unsupported
     case unknown
 
     /// AVFoundation opens it (HLS, MP4 family, plain audio).
@@ -27,31 +28,31 @@ enum MediaContainer: String, Sendable {
         if m.contains("mpegurl") || m == "hls" || m == "m3u8" { return .hls }
         if m.contains("dash+xml") || m == "dash" || m == "mpd" { return .dash }
         if ["video/mp4", "video/quicktime", "video/x-m4v", "mp4"].contains(m) { return .mp4 }
-        if ["flv", "matroska", "webm", "mp2t", "mpegts", "x-msvideo", "rmvb", "x-ms-wmv", "rtmp", "rtsp"].contains(where: { m.contains($0) }) || m == "ts" { return .ffmpeg }
-        if m.hasPrefix("audio/") { return ["ogg", "opus", "x-ape"].contains(where: { m.contains($0) }) ? .ffmpeg : .audio }
+        if ["flv", "matroska", "webm", "mp2t", "mpegts", "x-msvideo", "rmvb", "x-ms-wmv", "rtmp", "rtsp"].contains(where: { m.contains($0) }) || m == "ts" { return .unsupported }
+        if m.hasPrefix("audio/") { return ["ogg", "opus", "x-ape"].contains(where: { m.contains($0) }) ? .unsupported : .audio }
         return .unknown
     }
 
     private static let mp4Ext: Set<String> = ["mp4", "m4v", "mov", "3gp"]
     private static let audioExt: Set<String> = ["mp3", "m4a", "aac", "wav", "flac"]
-    private static let ffmpegExt: Set<String> = ["flv", "mkv", "ts", "m2ts", "mts", "webm", "avi", "wmv", "asf", "rm", "rmvb", "mpg", "mpeg",
+    private static let unsupportedExt: Set<String> = ["flv", "mkv", "ts", "m2ts", "mts", "webm", "avi", "wmv", "asf", "rm", "rmvb", "mpg", "mpeg",
                                                  "vob", "ogv", "ogg", "opus", "ape", "f4v", "divx"]
-    private static let ffmpegScheme: Set<String> = ["rtmp", "rtmps", "rtmpt", "rtsp", "rtsps", "rtp", "udp", "mms", "mmsh", "srt", "ftp"]
+    private static let unsupportedScheme: Set<String> = ["rtmp", "rtmps", "rtmpt", "rtsp", "rtsps", "rtp", "udp", "mms", "mmsh", "srt", "ftp"]
 
     static func from(url: URL) -> MediaContainer {
-        if let s = url.scheme?.lowercased(), ffmpegScheme.contains(s) { return .ffmpeg }
+        if let s = url.scheme?.lowercased(), unsupportedScheme.contains(s) { return .unsupported }
         let path = url.path.lowercased()
         if path.hasSuffix(".m3u8") || path.hasSuffix(".m3u") || path.contains("/m3u8/") { return .hls }
         if path.hasSuffix(".mpd") { return .dash }
         let ext = (path as NSString).pathExtension
         if mp4Ext.contains(ext) { return .mp4 }
         if audioExt.contains(ext) { return .audio }
-        if ffmpegExt.contains(ext) { return .ffmpeg }
+        if unsupportedExt.contains(ext) { return .unsupported }
         // `play.php?url=…/index.m3u8`, `?type=m3u8`
         let q = (url.query ?? "").lowercased()
         if q.contains(".m3u8") || q.contains("type=m3u8") || q.contains("format=m3u8") { return .hls }
         if q.contains(".mp4") || q.contains("video_mp4") { return .mp4 }
-        if q.contains(".flv") || q.contains("type=flv") { return .ffmpeg }
+        if q.contains(".flv") || q.contains("type=flv") { return .unsupported }
         return .unknown
     }
 
@@ -76,10 +77,10 @@ enum MediaContainer: String, Sendable {
         if text.hasPrefix("#EXTM3U") { return .hls }
         if text.hasPrefix("<?xml") || text.hasPrefix("<MPD") { return text.contains("MPD") ? .dash : .unknown }
         if b.count >= 12, b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 { return .mp4 }   // ftyp
-        if b[0] == 0x46, b[1] == 0x4C, b[2] == 0x56 { return .ffmpeg }                              // FLV
-        if b[0] == 0x1A, b[1] == 0x45, b[2] == 0xDF, b[3] == 0xA3 { return .ffmpeg }                // Matroska / WebM
-        if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 { return .ffmpeg }                // RIFF (AVI)
-        if b[0] == 0x47, b.count < 189 || b[188] == 0x47 { return .ffmpeg }                         // MPEG-TS
+        if b[0] == 0x46, b[1] == 0x4C, b[2] == 0x56 { return .unsupported }                              // FLV
+        if b[0] == 0x1A, b[1] == 0x45, b[2] == 0xDF, b[3] == 0xA3 { return .unsupported }                // Matroska / WebM
+        if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 { return .unsupported }                // RIFF (AVI)
+        if b[0] == 0x47, b.count < 189 || b[188] == 0x47 { return .unsupported }                         // MPEG-TS
         if b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return .audio }                               // ID3
         return .unknown
     }

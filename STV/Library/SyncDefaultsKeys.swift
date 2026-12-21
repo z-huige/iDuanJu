@@ -12,19 +12,16 @@ enum SyncDefaultsKeys {
         "stv.hg.purePlayerDevice",
         "stv.player.engine",
         "stv.onboarding.done",
-        "stv.manga.offline"
     ]
     /// 以这些前缀开头的键同样只属于本机：WebDAV 凭据、红果登录（走 `portable.hongguoAccount`）、
     /// 与本机 Cloudflare 验证绑定的 UA。
-    static let deviceLocalPrefixes = ["stv.webdav.", "stv.hg.web.", "stv.site.ua."]
+    static let deviceLocalPrefixes = ["stv.webdav.", "stv.hg.web.", "stv.site.ua.", "stv.manga."]
 
     /// 已按时间戳或自有规则合并的键：不参与三方合并，恢复时交给原有合并逻辑。
     static let selfMergingKeys: Set<String> = [
         "stv.progress", "stv.progressMeta",
         "stv.favorites", "stv.favoritesMeta",
         "stv.searchHistory", "stv.searchHistoryMeta",
-        "stv.manga.favorites", "stv.manga.favMeta",
-        "stv.manga.progress", "stv.manga.progressMeta",
         "stv.novel.books", "stv.novel.progress", "stv.novel.readTime", "stv.novel.meta",
         "stv.music.favorites", "stv.music.recents", "stv.music.playlists", "stv.music.nas",
         "stv.music.sources", "stv.music.syncMeta",
@@ -42,13 +39,11 @@ enum SyncDefaultsKeys {
         "bottomTabLabels": "stv.home.bottomTabLabels",
         "pinnedSearchSources": "stv.search.pinnedSources",
         "showChannelsTab": "stv.home.showChannels",
-        "showMangaTab": "stv.home.showManga",
         "showNovelTab": "stv.home.showNovel",
         "showMusicTab": "stv.home.showMusic",
         "showTVBoxTab": "stv.home.showTVBox",
         "enableCMS": "stv.sources.enableCMS",
-        "adultChannels": "stv.sources.adultChannels",
-        "adultManga": "stv.sources.adultManga"
+        "adultChannels": "stv.sources.adultChannels"
     ]
 
     /// `portable` 顶层标量（分组 `portable`）→ 对应的本机键。

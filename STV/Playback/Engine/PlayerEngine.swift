@@ -3,53 +3,10 @@ import AVKit
 import UIKit
 import VideoToolbox
 
-/// Which playback core plays an episode. `auto` (default) picks per media: system AVPlayer for what AVFoundation opens
-/// (HLS, MP4: native Picture-in-Picture, lowest power), MPVKit (`libmpv` + `FFmpeg` + `libdovi`, iOS 16+) for FLV, MKV,
-/// MPEG-TS, DASH, RTMP/RTSP, unsupported video/audio codecs, or sources that previously failed decoding on AVPlayer.
-/// Selecting `.avplayer` or `.mpv` strictly locks playback to that core without silently crossing over to the other core.
-enum PlayerEngineKind: String, CaseIterable, Sendable {
-    case auto, avplayer, mpv
-    var label: String {
-        switch self {
-        case .auto: return "自动（推荐）"
-        case .avplayer: return "系统播放器"
-        case .mpv: return "MPVKit (DV/DTS)"
-        }
-    }
-    var short: String {
-        switch self {
-        case .auto: return "自动"
-        case .avplayer: return "AVPlayer"
-        case .mpv: return "MPV"
-        }
-    }
-}
-
-enum PlayerEngineSettings {
-    static let key = "stv.player.engine"
-    static var preferred: PlayerEngineKind {
-        get {
-            #if DEBUG
-            if let e = ProcessInfo.processInfo.environment["STV_ENGINE"] {
-                if e == "aether" || e == "mpv" { return .mpv }
-                if let k = PlayerEngineKind(rawValue: e) { return k }
-            }
-            #endif
-            guard let raw = UserDefaults.standard.string(forKey: key) else { return .auto }
-            if raw == "aether" { return .mpv }
-            return PlayerEngineKind(rawValue: raw) ?? .auto
-        }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
-    }
-
-    private static let memoryLock = NSLock()
-    private static var avDecoderFailedKeys: Set<String> = []
-
-    /// True when the user explicitly locked playback to a single core (`.avplayer` or `.mpv`).
-    static func isLocked(_ preferred: PlayerEngineKind = PlayerEngineSettings.preferred) -> Bool {
-        preferred != .auto
-    }
-
+/// The app plays everything with the system player (AVPlayer) only. This is the pre-load check for
+/// containers and codecs AVFoundation cannot decode cleanly on iOS, so the player can say so with a
+/// toast instead of spinning into a load timeout.
+enum SystemPlayerSupport {
     /// True when stream metadata indicates a 4K / 2160p class asset.
     static func isHighResolution4K(_ stream: HGStream?) -> Bool {
         guard let stream else { return false }
@@ -75,99 +32,57 @@ enum PlayerEngineSettings {
         return 0
     }
 
-    static func qualityTier(of stream: HGStream?) -> String {
-        let rank = resolutionRank(stream)
-        switch rank {
-        case 2000...: return "4k"
-        case 1400..<2000: return "2k"
-        case 1000..<1400: return "1080p"
-        case 700..<1000: return "720p"
-        case 460..<700: return "480p"
-        case 1..<460: return "\(rank)p"
-        default:
-            let q = (stream?.quality ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return q.isEmpty ? "default" : q
-        }
-    }
-
-    /// Pre-load check: containers and codecs AVFoundation cannot decode cleanly on iOS go straight to MPVKit in `.auto`.
-    static func streamRequiresMPV(_ stream: HGStream?, container: MediaContainer) -> Bool {
-        if container == .ffmpeg || container == .dash { return true }
-        guard let stream else { return false }
+    /// Display name of the format the system player cannot play, or nil when it can.
+    /// An empty string means "unsupported, but the exact format is unknown" (toast without a name).
+    static func unsupportedFormatName(_ stream: HGStream?, container: MediaContainer) -> String? {
+        if container == .dash { return "DASH" }
+        if container == .unsupported { return containerName(stream) }
+        guard let stream else { return nil }
         if let rawCodec = stream.codec?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !rawCodec.isEmpty {
-            let mpvOnlyVideo = ["vp8", "vp9", "vp09", "vc1", "vc-1", "wmv", "mpeg1", "mpeg2", "xvid", "divx", "theora", "h263", "rv40", "rmvb"]
-            if mpvOnlyVideo.contains(where: { rawCodec.contains($0) }) { return true }
+            let unsupportedVideo: [(String, String)] = [
+                ("vp09", "VP9"), ("vp9", "VP9"), ("vp8", "VP8"), ("vc-1", "VC-1"), ("vc1", "VC-1"),
+                ("wmv", "WMV"), ("mpeg1", "MPEG-1"), ("mpeg2", "MPEG-2"), ("xvid", "Xvid"),
+                ("divx", "DivX"), ("theora", "Theora"), ("h263", "H.263"), ("rv40", "RMVB"), ("rmvb", "RMVB"),
+            ]
+            if let hit = unsupportedVideo.first(where: { rawCodec.contains($0.0) }) { return hit.1 }
             if rawCodec.contains("dvhe.07") || rawCodec.contains("dvh1.07")
                 || (rawCodec.contains("dolby") && rawCodec.contains("7"))
                 || (rawCodec.contains("dv") && rawCodec.contains("p7")) {
-                return true
+                return "杜比视界 P7"
             }
             if rawCodec == "av1" || rawCodec.contains("av01") {
-                if container == .hls || !VTIsHardwareDecodeSupported(0x61763031) { return true }
+                if container == .hls || !VTIsHardwareDecodeSupported(0x61763031) { return "AV1" }
             }
             if isHighResolution4K(stream), (rawCodec.contains("hdr10+") || rawCodec.contains("dovi") || rawCodec.contains("dolby")) {
-                return true
+                return rawCodec.contains("hdr10+") ? "HDR10+" : "杜比视界"
             }
         }
         if let rawAudio = stream.audio?.codec?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !rawAudio.isEmpty {
-            let mpvOnlyAudio = ["dts", "dca", "truehd", "mlp", "vorbis", "wma", "ape"]
-            if mpvOnlyAudio.contains(where: { rawAudio.contains($0) }) { return true }
+            let unsupportedAudio: [(String, String)] = [
+                ("truehd", "TrueHD"), ("dts", "DTS"), ("dca", "DTS"), ("mlp", "TrueHD"),
+                ("vorbis", "Vorbis"), ("wma", "WMA"), ("ape", "APE"),
+            ]
+            if let hit = unsupportedAudio.first(where: { rawAudio.contains($0.0) }) { return hit.1 }
         }
-        return false
+        return nil
     }
 
-    private static func memoryKey(sourceKey: String, host: String, stream: HGStream?) -> String? {
-        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !h.isEmpty || !sourceKey.isEmpty else { return nil }
-        return "\(sourceKey)|\(h)|\(qualityTier(of: stream))"
-    }
-
-    /// Remembers that AVPlayer failed to decode this source+host+quality tier during the current session
-    /// so subsequent episodes skip straight to MPVKit instead of double-loading on AVPlayer first.
-    static func rememberAVPlayerDecoderFailure(sourceKey: String, host: String, stream: HGStream?) {
-        guard let key = memoryKey(sourceKey: sourceKey, host: host, stream: stream) else { return }
-        memoryLock.lock()
-        avDecoderFailedKeys.insert(key)
-        memoryLock.unlock()
-    }
-
-    static func shouldPreferMPVFromMemory(sourceKey: String, host: String, stream: HGStream?) -> Bool {
-        guard let key = memoryKey(sourceKey: sourceKey, host: host, stream: stream) else { return false }
-        memoryLock.lock()
-        let hit = avDecoderFailedKeys.contains(key)
-        memoryLock.unlock()
-        return hit
-    }
-
-    static func resetDecoderMemory() {
-        memoryLock.lock()
-        avDecoderFailedKeys.removeAll()
-        memoryLock.unlock()
-    }
-
-    /// Cores to try for this media, in order (never empty).
-    /// Locked modes (`.avplayer` / `.mpv`) strictly stay on the chosen core and never cross-switch.
-    static func order(
-        _ container: MediaContainer,
-        preferred: PlayerEngineKind = PlayerEngineSettings.preferred,
-        stream: HGStream? = nil,
-        preferMPV: Bool = false
-    ) -> [PlayerEngineKind] {
-        switch preferred {
-        case .avplayer:
-            return [.avplayer]
-        case .mpv:
-            return [.mpv]
-        case .auto:
-            if preferMPV || streamRequiresMPV(stream, container: container) {
-                return [.mpv, .avplayer]
-            }
-            return [.avplayer, .mpv]
-        }
+    /// Best-effort container name from the stream's format hint, for the toast.
+    private static func containerName(_ stream: HGStream?) -> String {
+        let f = (stream?.format ?? "").lowercased()
+        let known: [(String, String)] = [
+            ("matroska", "MKV"), ("mkv", "MKV"), ("flv", "FLV"), ("webm", "WebM"),
+            ("mp2t", "TS"), ("mpegts", "TS"), ("x-msvideo", "AVI"), ("avi", "AVI"),
+            ("x-ms-wmv", "WMV"), ("wmv", "WMV"), ("rmvb", "RMVB"), ("rtmp", "RTMP"), ("rtsp", "RTSP"),
+        ]
+        if let hit = known.first(where: { f.contains($0.0) }) { return hit.1 }
+        let plain = f.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        if !plain.isEmpty, !plain.contains("/"), plain.count <= 8 { return plain.uppercased() }
+        return ""
     }
 }
 
-/// One audio / subtitle track, engine-neutral (Aether `TrackInfo` or an `AVMediaSelectionOption`).
+/// One audio / subtitle track, from an `AVMediaSelectionOption`.
 struct MediaTrack: Identifiable, Hashable, Sendable {
     let id: Int
     let title: String
@@ -188,10 +103,9 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     }
 }
 
-/// The playback core behind `PlaybackCoordinator`. Both implementations are main-actor and drive one
-/// video surface each; the coordinator mounts the active engine's surface and polls it on its tick.
+/// The playback core behind `PlaybackCoordinator` (the system player; a protocol so tests can
+/// substitute a fake). Main-actor, drives one video surface the coordinator mounts and polls.
 @MainActor protocol PlayerEngine: AnyObject {
-    var kind: PlayerEngineKind { get }
     /// Called after `load` returned when the item fails later (never for a superseded load).
     var onFailed: ((Error?) -> Void)? { get set }
     var onEnded: (() -> Void)? { get set }
@@ -201,8 +115,6 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     var onPlaybackRequested: ((Bool) -> Void)? { get set }
     var surface: UIView { get }
 
-    /// Whether this engine can take the source at all.
-    func supports(_ src: PlaybackCoordinator.Source) -> Bool
     /// Mount the source paused at `start`. Throws when it cannot be opened (the coordinator falls back).
     func load(_ src: PlaybackCoordinator.Source, stream: HGStream?, start: Double?, title: String) async throws
     /// Pre-queues the next episode for gapless transition without interrupting current playback.
@@ -215,7 +127,7 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     func pause()
     func setRate(_ rate: Double)
     func seek(to seconds: Double) async
-    /// Drop the current item (engine switch / leaving the player).
+    /// Drop the current item (leaving the player / reopening).
     func stop()
 
     var currentTime: Double { get }
@@ -228,7 +140,7 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     var droppedVideoTrack: Bool { get }
     /// False when an active inline video playback session loses its rendered surface / video track mid-playback (black screen with audio running).
     var isVideoSurfaceHealthy: Bool { get }
-    /// Attempts a seamless in-place video surface/output recovery (re-attaching AVPlayerLayer or rebuilding MPV VO) without reloading the episode.
+    /// Attempts a seamless in-place video surface/output recovery (re-attaching the AVPlayerLayer) without reloading the episode.
     func recoverVideoSurface()
     var isWaiting: Bool { get }
     var isSeeking: Bool { get }
@@ -253,7 +165,7 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     var pipIdentity: ObjectIdentifier? { get }
     func makePiPController() -> AVPictureInPictureController?
     func setPiPActive(_ active: Bool)
-    /// Short route note for the tech strip ("Aether · loopback").
+    /// Short route note for the tech strip.
     var routeLabel: String { get }
     /// Audio-only background playback mode (detach video layer / disable video track while backgrounded, #123).
     func setBackgroundAudioOnly(_ enabled: Bool)

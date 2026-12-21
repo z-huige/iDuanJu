@@ -68,19 +68,6 @@ final class PlaybackInputTests: XCTestCase {
         XCTAssertEqual(lan.error, LanPolicy.message)
     }
 
-    func testHeaderFieldsKeepTheirCommas() {
-        XCTAssertEqual(MPVPlayerEngine.headerFields(["Cookie": "a=1, b=2", "X": "y", "Referer": "r", "User-Agent": "u"]), "Cookie: a=1\\, b=2,X: y")
-        XCTAssertEqual(MPVPlayerEngine.headerFields([:]), "")
-    }
-
-    func testEndsThatComeTooEarly() {
-        XCTAssertTrue(PlaybackCoordinator.endsEarly(at: 100, of: 3000))
-        XCTAssertFalse(PlaybackCoordinator.endsEarly(at: 2950, of: 3000))
-        XCTAssertFalse(PlaybackCoordinator.endsEarly(at: 5, of: 12))
-        XCTAssertFalse(PlaybackCoordinator.endsEarly(at: 0, of: 0))
-        XCTAssertFalse(PlaybackCoordinator.endsEarly(at: .nan, of: 3000))
-    }
-
     func testSlicesOfABiggerFilePassThrough() async throws {
         XCTAssertEqual(LocalHLSProxy.slice("bytes=0-99"), LocalHLSProxy.Slice(from: 0, to: 99))
         XCTAssertEqual(LocalHLSProxy.slice("Bytes=100-"), LocalHLSProxy.Slice(from: 100, to: nil))

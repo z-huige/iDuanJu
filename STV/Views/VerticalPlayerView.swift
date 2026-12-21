@@ -667,7 +667,7 @@ struct PlayerScreen: View {
             }
             .frame(maxHeight: .infinity)
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
-            PlayerDecodeSummary(telemetry: co.telemetry, engine: co.engineKind)
+            PlayerDecodeSummary(telemetry: co.telemetry)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 18)
@@ -697,13 +697,13 @@ struct PlayerScreen: View {
         if co.paused { return false }
         return !co.hasFirstFrame || co.waitingForMedia
     }
-    /// Trails `co.hasFirstFrame` by ~90 ms so MPVMetalLayer / AVPlayerLayer presents frame 0 before
+    /// Trails `co.hasFirstFrame` by ~90 ms so the AVPlayerLayer presents frame 0 before
     /// the pre-decoded `firstFrames[i]` cover lifts, preventing any 1-frame black flash.
     @State private var revealedIndex: Int?
 
     /// The single in-window video layer: PiP source across paging, rotation and buffering.
     @ViewBuilder private var videoLayer: some View {
-        let layer = PlayerLayerView(coordinator: co, fill: fillScreen, engine: co.engineKind).accessibilityElement(children: .contain)
+        let layer = PlayerLayerView(coordinator: co, fill: fillScreen).accessibilityElement(children: .contain)
         if suppliedDetail == nil {
             layer.accessibilityIdentifier("player.video").accessibilityValue(fillScreen ? "fill" : "fit")
         } else {

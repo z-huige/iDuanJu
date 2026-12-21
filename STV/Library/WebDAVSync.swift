@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 /// WebDAV multi-device sync for watch progress, favorites, installed plugins (including scripts/settings/cookies),
-/// subscriptions, MacCMS sites, TVBox configs, source ordering, Legado book sources, novels & manga.
+/// subscriptions, MacCMS sites, TVBox configs, source ordering, Legado book sources and novels.
 ///
 /// Built on top of `AppBackup`'s lossless smart-merge archive (`sync.idjbackup`), so two-way sync merges
 /// newest episode timestamps & unions collections across iPhone / iPad without clobbering offline edits.

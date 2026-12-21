@@ -13,7 +13,6 @@ struct SourcesView: View {
     @State private var bufferMB = BufferSettings.megabytes
     @State private var cacheBytes: Int64 = 0
     @State private var adStrip = HLSAdFilter.enabled
-    @State private var engineKind = PlayerEngineSettings.preferred
     @State private var defaultRate: Double = {
         let saved = UserDefaults.standard.double(forKey: "stv.player.rate")
         let options: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
@@ -58,7 +57,6 @@ struct SourcesView: View {
                         }
                         .accessibilityIdentifier("sources.bottomTabOrder")
                         DSToggleRow("显示「频道」标签", isOn: Binding(get: { gate.showChannelsTab }, set: { gate.setShowChannelsTab($0) }), icon: "paperplane")
-                        DSToggleRow("显示「漫画」标签", isOn: Binding(get: { gate.showMangaTab }, set: { gate.setShowMangaTab($0) }), icon: "book")
                         DSToggleRow("底部导航显示「小说」", isOn: Binding(get: { gate.showNovelTab }, set: { gate.setShowNovelTab($0) }), icon: "text.book.closed", subtitle: "在底部导航栏（平板侧栏）显示独立小说入口，与音乐平级")
                         DSToggleRow("底部导航显示「音乐」", isOn: Binding(get: { gate.showMusicTab }, set: { gate.setShowMusicTab($0) }), icon: "music.note", subtitle: "在底部导航栏（平板侧栏）显示独立音乐入口")
                     }
@@ -88,14 +86,12 @@ struct SourcesView: View {
                             }
                         }
                     }
-                    DSSection("频道与漫画（默认隐藏）",
-                              footer: "开启后，已安装的成人插件、频道或漫画源才会出现在「发现」和「搜索」里；关闭后收藏、观看记录仍保留在本机，只是不再显示。",
+                    DSSection("频道（默认隐藏）",
+                              footer: "开启后，你标记为成人的 Telegram 频道才会出现在「频道」里；关闭后收藏、观看记录仍保留在本机，只是不再显示。",
                               separatorInset: 58) {
                         DSToggleRow("成人 Telegram 频道", isOn: Binding(get: { gate.adultChannels }, set: { gate.setAdultChannels($0) }), icon: "paperplane",
                                     subtitle: "你标记为成人的 Telegram 频道；开启后才出现在「频道」")
                             .accessibilityIdentifier("sources.adultChannels")
-                        DSToggleRow("成人漫画源", isOn: Binding(get: { gate.adultManga }, set: { gate.setAdultManga($0) }), icon: "book.closed",
-                                    subtitle: "控制你自行安装的成人漫画插件；插件结果一律过滤未成年人相关标签")
                     }
                     playback
                     danmakuPreferences
@@ -154,14 +150,6 @@ struct SourcesView: View {
             DSToggleRow("去广告", isOn: Binding(get: { adStrip }, set: { adStrip = $0; HLSAdFilter.enabled = $0 }), icon: "nosign",
                         subtitle: "去掉 HLS 片源里插播的广告片段（adjump、异域名短片段、AES 片源中的明文短片段、重复片段）；不会整段丢弃正片的分段标记")
                 .accessibilityIdentifier("settings.adstrip")
-            VStack(alignment: .leading, spacing: 12) {
-                DSRowLabel(title: "播放内核", icon: "cpu", subtitle: "自动模式按片源格式智能选核并自动回退；选择系统播放器（原生画中画、低功耗）或 MPVKit（杜比视界/HDR10/DTS/TrueHD/ASS）后将严格锁定该内核，不会自动切核")
-                SegmentedTabs(items: Array(PlayerEngineKind.allCases), selection: Binding(get: { engineKind }, set: { engineKind = $0; PlayerEngineSettings.preferred = $0 }),
-                              label: { $0.label }, idPrefix: "settings.engine")
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("settings.engine")
-            }
-            .dsRow(vertical: 14)
             DSRow("清空预缓冲缓存", icon: "externaldrive.badge.xmark", subtitle: "上限 2GB", value: ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)) {
                 Task {
                     PrefetchStore.shared.clearAll()
@@ -628,8 +616,7 @@ struct SourcesView: View {
     }
 }
 
-/// AetherEngine (LGPL-3.0 + App Store exception, statically linked) and the libraries it brings:
-/// FFmpeg/libzvbi (LGPL, dynamic AetherLib*.framework), dav1d, zimg, libdovi.
+/// Third-party components bundled with the player.
 struct PlayerCoreLicenses: View {
     @State private var open: String?
     private struct Item: Identifiable {
@@ -640,19 +627,6 @@ struct PlayerCoreLicenses: View {
              links: [("网关源码提交", "https://github.com/my-name-is-alan/get_video_streaming/commit/0613b49")],
              note: "当前 Medusa 封装移植自网关。KS/自定义变换源自 OpenHongguo 05aa580，按原生合成向量核对；具体来源和修改范围见 THIRD_PARTY_NOTICES.md。",
              files: ["HGCurrentPlayer-Apache-2.0"]),
-        Item(id: "mpvkit", title: "MPVKit 1.0.0（mpv v0.41.0）", license: "LGPL-2.1-or-later",
-             links: [("MPVKit 1.0.0", "https://github.com/mpvkit/MPVKit/tree/1.0.0"), ("mpv.io", "https://mpv.io")],
-             note: "iOS 16+ 主力播放内核，内置 libmpv + MoltenVK + libplacebo + libass + libdovi，支持杜比视界、HDR10 与 DTS/TrueHD 软解。",
-             files: ["FFmpeg-LGPL-2.1"]),
-        Item(id: "ffmpeg", title: "FFmpeg（via MPVKit 1.0.0）", license: "LGPL-2.1-or-later（未启用 GPL）",
-             links: [("MPVKit 源码与构建脚本", "https://github.com/mpvkit/MPVKit"), ("ffmpeg.org", "https://ffmpeg.org")],
-             note: "随 MPVKit 提供的 LGPL 音视频解复用与解码栈（含 DTS / TrueHD / AC3 / E-AC3 软解）。",
-             files: ["FFmpeg-LGPL-2.1"]),
-        Item(id: "dav1d", title: "dav1d", license: "BSD-2-Clause · Copyright © VideoLAN and dav1d authors",
-             links: [("code.videolan.org/videolan/dav1d", "https://code.videolan.org/videolan/dav1d")], note: "AV1 解码（Libdav1d）。", files: ["dav1d-BSD-2-Clause"]),
-        Item(id: "dovi", title: "libdovi（dovi_tool dolby_vision crate）", license: "MIT · Copyright (c) quietvoid and contributors",
-             links: [("github.com/quietvoid/dovi_tool", "https://github.com/quietvoid/dovi_tool")],
-             note: "Dolby Vision Profile 5/7/8 RPU 解析（MIT）。", files: ["LibDovi-LICENSE"]),
     ]
     private func text(_ f: String) -> String {
         Bundle.main.url(forResource: f, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? f
@@ -755,8 +729,8 @@ struct LicensesView: View {
                 .padding(16)
                 .dsCard(18)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("MangaDex API · 包子漫画 · Telegram 网页预览").font(.headline).foregroundStyle(STVTheme.text)
-                    Text("漫画与频道解析均为本应用独立实现；MangaDex 只请求全年龄/轻度分级内容。").font(.caption).foregroundStyle(STVTheme.secondary)
+                    Text("Telegram 网页预览").font(.headline).foregroundStyle(STVTheme.text)
+                    Text("频道解析为本应用独立实现。").font(.caption).foregroundStyle(STVTheme.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)

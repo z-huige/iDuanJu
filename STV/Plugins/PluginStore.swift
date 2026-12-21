@@ -106,9 +106,6 @@ final class PluginStore: ObservableObject {
     nonisolated static func vodSources(capability: String? = nil) -> [DramaSource] {
         vodPlugins(capability: capability).map { DramaSource.plugin($0.id) }
     }
-    nonisolated static func comicSources() -> [MangaSourceID] {
-        allSnapshot().filter { $0.enabled && $0.manifest.type == .comic }.map { MangaSourceID.plugin($0.id) }
-    }
     /// Enabled `type: "novel"` plugins (`capability` filters e.g. `accountBookshelf`).
     nonisolated static func novelPlugins(capability: String? = nil) -> [InstalledPlugin] {
         allSnapshot().filter { rec in

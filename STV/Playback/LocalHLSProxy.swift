@@ -678,7 +678,7 @@ final class LocalHLSProxy: @unchecked Sendable {
                 }
                 let rawPlaylist = String(decoding: payload, as: UTF8.self)
                 // Reject HTML/JSON/binary non-M3U8 payloads returned with HTTP 200 instead of serving corrupted
-                // `200 OK application/vnd.apple.mpegurl` garbage (which causes MPV -17 and AVPlayer Cannot Open).
+                // `200 OK application/vnd.apple.mpegurl` garbage (which causes AVPlayer Cannot Open).
                 guard Self.isValidPlaylist(rawPlaylist) else {
                     return reply(c, 502, "text/plain", Data("upstream did not return a valid HLS playlist".utf8), head: isHead)
                 }
@@ -945,7 +945,7 @@ final class LocalHLSProxy: @unchecked Sendable {
     }
 
     /// Graceful TCP half-close (FIN) so loopback clients (AVPlayer / FFmpeg) drain the full response buffer
-    /// instead of hitting TCP RST (`ECONNRESET` / truncated body -> MPV -17 / AVPlayer -1005).
+    /// instead of hitting TCP RST (`ECONNRESET` / truncated body -> AVPlayer -1005).
     private func finish(_ c: NWConnection) {
         c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
             c.cancel()

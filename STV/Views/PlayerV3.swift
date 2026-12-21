@@ -36,7 +36,6 @@ struct PlayerTechStrip: View {
 /// iPad drawer footer: what is being decoded.
 struct PlayerDecodeSummary: View {
     @ObservedObject var telemetry: PlaybackTelemetry
-    let engine: PlayerEngineKind
     var body: some View {
         let t = telemetry.tech
         let parts = [t?.resolution, t?.hdr == true ? "HDR / DV" : nil, t?.codec, t?.audio].compactMap { $0 }.filter { !$0.isEmpty }
@@ -44,7 +43,7 @@ struct PlayerDecodeSummary: View {
             Text("当前解码与音轨")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.6))
-            Text(parts.isEmpty ? "\(engine.short) 就绪" : (parts + [engine.short]).joined(separator: " · "))
+            Text(parts.isEmpty ? "AVPlayer 就绪" : (parts + ["AVPlayer"]).joined(separator: " · "))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(STVTheme.accent)
                 .lineLimit(2)

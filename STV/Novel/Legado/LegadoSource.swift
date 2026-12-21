@@ -10,7 +10,7 @@ enum LegadoSourceImportError: LocalizedError {
 }
 
 /// One 「阅读」(Legado / LegadoTeam) book source, RSS source, or single-file JS source (`mainJs`).
-/// Supports all 5 Legado bookSourceTypes: 0 text, 1 audio, 2 image/manga, 3 file/download, 4 video.
+/// Supports all 5 Legado bookSourceTypes: 0 text, 1 audio, 2 image book, 3 file/download, 4 video.
 struct LegadoSource: Codable, Hashable, Identifiable {
     var bookSourceUrl: String
     var bookSourceName: String

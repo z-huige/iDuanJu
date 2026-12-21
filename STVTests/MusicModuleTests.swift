@@ -189,20 +189,19 @@ final class MusicModuleTests: XCTestCase {
     @MainActor
     func testHomeFeatureTabsCanBeToggledAndRestored() {
         let gate = SourceGate.shared
-        let orig = (gate.showChannelsTab, gate.showMangaTab, gate.showNovelTab, gate.showMusicTab)
+        let orig = (gate.showChannelsTab, gate.showNovelTab, gate.showMusicTab)
         defer {
             gate.setShowChannelsTab(orig.0)
-            gate.setShowMangaTab(orig.1)
-            gate.setShowNovelTab(orig.2)
-            gate.setShowMusicTab(orig.3)
+            gate.setShowNovelTab(orig.1)
+            gate.setShowMusicTab(orig.2)
         }
         // Music now lives in the bottom TabBar (not Home's top strip).
         XCTAssertFalse(HomeSource.defaultAll.contains { $0.label == "音乐" })
 
-        gate.setShowMangaTab(false)
-        XCTAssertFalse(HomeSource.defaultAll.contains(.manga))
-        gate.setShowMangaTab(true)
-        XCTAssertTrue(HomeSource.defaultAll.contains(.manga))
+        gate.setShowChannelsTab(false)
+        XCTAssertFalse(HomeSource.defaultAll.contains(.channels))
+        gate.setShowChannelsTab(true)
+        XCTAssertTrue(HomeSource.defaultAll.contains(.channels))
 
         gate.setShowMusicTab(false)
         XCTAssertEqual(RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: false).count, 3)

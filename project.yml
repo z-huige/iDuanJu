@@ -13,9 +13,6 @@ packages:
     exactVersion: 1.5.2-tdlib-1.8.69-6126ecae
   QuickJS:
     path: Packages/QuickJS
-  MPVKit:
-    url: https://github.com/mpvkit/MPVKit
-    from: 1.0.0
 targets:
   STV:
     type: application
@@ -26,8 +23,6 @@ targets:
       - package: TDLibKit
       - package: QuickJS
         product: CQuickJS
-      - package: MPVKit
-        product: MPVKit
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.local.STV
       GENERATE_INFOPLIST_FILE: YES

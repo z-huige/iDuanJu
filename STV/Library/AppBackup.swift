@@ -8,7 +8,7 @@ import UIKit
 ///   iOS `installd` forbids overwriting an app signed with a different `TeamIdentifier`.
 /// - `AppBackup` packages all installed plugins (including JS sources, hashes, extra domains, settings & cookies),
 ///   subscriptions, MacCMS sites, TVBox repos, watch history, favorites, source gates/order, Legado book sources,
-///   novel shelf + progress, manga favorites + progress, and Telegram channel lists into one compact `.idjbackup` file.
+///   novel shelf + progress and Telegram channel lists into one compact `.idjbackup` file.
 /// - Alongside `UIFileSharingEnabled = true`, `writeAutoBackupIfNeeded()` keeps `Documents/AutoBackup/latest.idjbackup`
 ///   up to date so users can still copy their backup out from Apple's built-in "Files" app even after a certificate revoke.
 enum AppBackup {
@@ -115,27 +115,16 @@ enum AppBackup {
             var bottomTabLabels: [String: String]? = nil
             var pinnedSearchSources: [String]? = nil
             var showChannelsTab: Bool? = nil
-            var showMangaTab: Bool? = nil
             var showNovelTab: Bool? = nil
             var showMusicTab: Bool? = nil
             var showTVBoxTab: Bool? = nil
             var enableCMS: Bool? = nil
             var adultChannels: Bool? = nil
-            var adultManga: Bool? = nil
         }
         struct TGChannelItem: Codable {
             var username: String
             var title: String? = nil
             var isAdult: Bool? = nil
-        }
-        struct MangaProgressItem: Codable {
-            var item: MangaItem
-            var chapterId: String
-            var chapterTitle: String
-            var chapterIndex: Int? = nil
-            var page: Int
-            var pages: Int
-            var updatedAtMs: Int64
         }
         struct NovelChapterItem: Codable {
             var title: String
@@ -287,10 +276,6 @@ enum AppBackup {
         var pluginSubscriptions: [PluginSubItem]? = nil
         var pluginBundles: [PluginBundleItem]? = nil
         var tgChannels: [TGChannelItem]? = nil
-        var mangaFavorites: [MangaItem]? = nil
-        var mangaProgress: [MangaProgressItem]? = nil
-        var mangaFavMeta: MangaFavMeta? = nil
-        var mangaProgressMeta: MangaProgressMeta? = nil
         var novelBooks: [NovelBookItem]? = nil
         var novelProgress: [NovelProgressItem]? = nil
         var novelMeta: NovelShelfMeta? = nil
@@ -592,7 +577,6 @@ enum AppBackup {
         PluginAccountManager.shared.reloadFromDefaults()
         SourceGate.shared.reloadFromDefaults()
         LibraryStore.shared.reloadFromDefaults()
-        MangaStore.shared.reloadFromDefaults()
         NovelStore.shared.reloadFromDefaults()
         NovelPrefs.shared.reloadFromDefaults()
         TGStore.shared.reloadFromDefaults()
@@ -624,7 +608,6 @@ enum AppBackup {
                 || !LibraryStore.shared.progress.isEmpty
                 || !LegadoSourceStore.shared.sources.isEmpty
                 || !NovelStore.shared.books.isEmpty
-                || !MangaStore.shared.favorites.isEmpty
         }
         guard hasUserData else { return }
 
@@ -727,8 +710,6 @@ enum AppBackup {
             case "stv.progress", "stv.progressMeta",
                  "stv.favorites", "stv.favoritesMeta",
                  "stv.searchHistory", "stv.searchHistoryMeta",
-                 "stv.manga.favorites", "stv.manga.favMeta",
-                 "stv.manga.progress", "stv.manga.progressMeta",
                  "stv.novel.books", "stv.novel.progress", "stv.novel.readTime", "stv.novel.meta",
                  "stv.music.favorites", "stv.music.recents", "stv.music.playlists", "stv.music.nas", "stv.music.sources", "stv.music.syncMeta",
                  "stv.contentFilter.cjk", "stv.contentFilter.latin", "stv.contentFilter.nonConsent", "stv.contentFilter.updatedAt":
@@ -811,33 +792,6 @@ enum AppBackup {
             )
             writeJSONDefaultIfChanged(merged, current: curList, key: "stv.searchHistory", into: d)
             writeJSONDefaultIfChanged(mergedMeta, current: curMeta, key: "stv.searchHistoryMeta", into: d)
-        }
-
-        // Atomic tombstone-aware merge: manga favorites
-        if incoming["stv.manga.favorites"] != nil || incoming["stv.manga.favMeta"] != nil {
-            let curList = d.data(forKey: "stv.manga.favorites").flatMap { try? JSONDecoder().decode([MangaItem].self, from: $0) } ?? []
-            let curMeta = d.data(forKey: "stv.manga.favMeta").flatMap { try? JSONDecoder().decode(MangaFavMeta.self, from: $0) } ?? MangaFavMeta()
-            let incList = (incoming["stv.manga.favorites"] as? Data).flatMap { try? JSONDecoder().decode([MangaItem].self, from: $0) } ?? []
-            let incMeta = (incoming["stv.manga.favMeta"] as? Data).flatMap { try? JSONDecoder().decode(MangaFavMeta.self, from: $0) } ?? MangaFavMeta()
-            let (merged, mergedMeta) = MangaStore.mergeFavorites(
-                localItems: curList,
-                localMeta: curMeta,
-                incomingItems: incList,
-                incomingMeta: incMeta
-            )
-            writeJSONDefaultIfChanged(merged, current: curList, key: "stv.manga.favorites", into: d)
-            writeJSONDefaultIfChanged(mergedMeta, current: curMeta, key: "stv.manga.favMeta", into: d)
-        }
-
-        // Atomic tombstone-aware merge: manga reading progress
-        if incoming["stv.manga.progress"] != nil || incoming["stv.manga.progressMeta"] != nil {
-            let curMap = d.data(forKey: "stv.manga.progress").flatMap { try? JSONDecoder().decode([String: MangaProgress].self, from: $0) } ?? [:]
-            let curMeta = d.data(forKey: "stv.manga.progressMeta").flatMap { try? JSONDecoder().decode(MangaProgressMeta.self, from: $0) } ?? MangaProgressMeta()
-            let incMap = (incoming["stv.manga.progress"] as? Data).flatMap { try? JSONDecoder().decode([String: MangaProgress].self, from: $0) } ?? [:]
-            let incMeta = (incoming["stv.manga.progressMeta"] as? Data).flatMap { try? JSONDecoder().decode(MangaProgressMeta.self, from: $0) } ?? MangaProgressMeta()
-            let (merged, mergedMeta) = MangaStore.mergeProgress(local: curMap, localMeta: curMeta, incoming: incMap, incomingMeta: incMeta)
-            writeJSONDefaultIfChanged(merged, current: curMap, key: "stv.manga.progress", into: d)
-            writeJSONDefaultIfChanged(mergedMeta, current: curMeta, key: "stv.manga.progressMeta", into: d)
         }
 
         // Atomic canonical-key & tombstone merge: novel shelf + progress + readTime
@@ -1038,20 +992,6 @@ enum AppBackup {
             PortableData.TGChannelItem(username: c.username, title: c.title, isAdult: c.isAdult)
         }
 
-        // Manga
-        let mangaStore = MangaStore.shared
-        let mangaProg = mangaStore.recent.prefix(100).map { p in
-            PortableData.MangaProgressItem(
-                item: p.item,
-                chapterId: p.chapterId,
-                chapterTitle: p.chapterTitle,
-                chapterIndex: p.chapterIndex,
-                page: p.page,
-                pages: p.pageCount,
-                updatedAtMs: Int64((p.updatedAt.timeIntervalSince1970 * 1000.0).rounded())
-            )
-        }
-
         // Novels (books + per-book progress + readTime + deletion tombstones)
         let novelStore = NovelStore.shared
         var chapterBudget = 24000
@@ -1210,13 +1150,11 @@ enum AppBackup {
             bottomTabLabels: gate.bottomTabLabels,
             pinnedSearchSources: gate.pinnedSearchSources,
             showChannelsTab: gate.showChannelsTab,
-            showMangaTab: gate.showMangaTab,
             showNovelTab: gate.showNovelTab,
             showMusicTab: gate.showMusicTab,
             showTVBoxTab: nil,
             enableCMS: nil,
-            adultChannels: gate.adultChannels,
-            adultManga: gate.adultManga
+            adultChannels: gate.adultChannels
         )
 
         return PortableData(
@@ -1230,10 +1168,6 @@ enum AppBackup {
             pluginSubscriptions: pluginSubs,
             pluginBundles: bundles,
             tgChannels: tgs,
-            mangaFavorites: mangaStore.favorites,
-            mangaProgress: mangaProg,
-            mangaFavMeta: mangaStore.favMeta,
-            mangaProgressMeta: mangaStore.progressMeta,
             novelBooks: novelBooks,
             novelProgress: novelProg,
             novelMeta: novelStore.shelfMeta,
@@ -1342,40 +1276,7 @@ enum AppBackup {
             }
             writeJSONDefaultIfChanged(merged, current: cur, key: "stv.tg.channels", into: d)
         }
-
-        // 6. Manga favorites (with tombstones) & reading progress
-        let incMangaFavs = portable.mangaFavorites ?? []
-        let incMangaMeta = portable.mangaFavMeta ?? MangaFavMeta()
-        if !incMangaFavs.isEmpty || !incMangaMeta.deleted.isEmpty {
-            let curFavs = d.data(forKey: "stv.manga.favorites").flatMap { try? JSONDecoder().decode([MangaItem].self, from: $0) } ?? []
-            let curMeta = d.data(forKey: "stv.manga.favMeta").flatMap { try? JSONDecoder().decode(MangaFavMeta.self, from: $0) } ?? MangaFavMeta()
-            let (merged, mergedMeta) = MangaStore.mergeFavorites(localItems: curFavs, localMeta: curMeta, incomingItems: incMangaFavs, incomingMeta: incMangaMeta)
-            writeJSONDefaultIfChanged(merged, current: curFavs, key: "stv.manga.favorites", into: d)
-            writeJSONDefaultIfChanged(mergedMeta, current: curMeta, key: "stv.manga.favMeta", into: d)
-        }
-        let incMangaProg = portable.mangaProgress ?? []
-        let incMangaProgMeta = portable.mangaProgressMeta ?? MangaProgressMeta()
-        if !incMangaProg.isEmpty || !incMangaProgMeta.deleted.isEmpty {
-            let curMap = d.data(forKey: "stv.manga.progress").flatMap { try? JSONDecoder().decode([String: MangaProgress].self, from: $0) } ?? [:]
-            let curMeta = d.data(forKey: "stv.manga.progressMeta").flatMap { try? JSONDecoder().decode(MangaProgressMeta.self, from: $0) } ?? MangaProgressMeta()
-            var incMap: [String: MangaProgress] = [:]
-            for p in incMangaProg {
-                incMap[p.item.id] = MangaProgress(
-                    item: p.item,
-                    chapterId: p.chapterId,
-                    chapterTitle: p.chapterTitle,
-                    chapterIndex: p.chapterIndex ?? 0,
-                    page: p.page,
-                    pageCount: p.pages,
-                    updatedAt: Date(timeIntervalSince1970: Double(p.updatedAtMs) / 1000.0)
-                )
-            }
-            let (merged, mergedMeta) = MangaStore.mergeProgress(local: curMap, localMeta: curMeta, incoming: incMap, incomingMeta: incMangaProgMeta)
-            writeJSONDefaultIfChanged(merged, current: curMap, key: "stv.manga.progress", into: d)
-            writeJSONDefaultIfChanged(mergedMeta, current: curMeta, key: "stv.manga.progressMeta", into: d)
-        }
-
-        // 7. Novels: shelf books + per-book reading progress + readTime + deletion tombstones
+        // 6. Novels: shelf books + per-book reading progress + readTime + deletion tombstones
         let incNovelBooks = portable.novelBooks ?? []
         let incNovelProg = portable.novelProgress ?? []
         let incNovelMeta = portable.novelMeta ?? NovelShelfMeta()
@@ -1447,7 +1348,7 @@ enum AppBackup {
             writeJSONDefaultIfChanged(merged.meta, current: curMeta, key: "stv.novel.meta", into: d)
         }
 
-        // 8. Legado replace rules & source login auth/cookies
+        // 7. Legado replace rules & source login auth/cookies
         if let rrJson = portable.legadoReplaceRulesJson, !rrJson.isEmpty {
             _ = try? LegadoReplaceStore.shared.importJSON(rrJson)
         }
@@ -1476,7 +1377,7 @@ enum AppBackup {
             }
         }
 
-        // 9. Music (recents, favorites, playlists, NAS, account logins/cookies, LX sources)
+        // 8. Music (recents, favorites, playlists, NAS, account logins/cookies, LX sources)
         if let music = portable.music {
             let curFavs = d.data(forKey: MusicStore.favoritesKey).flatMap { try? JSONDecoder().decode([MusicTrack].self, from: $0) } ?? []
             let curRecs = d.data(forKey: MusicStore.recentsKey).flatMap { try? JSONDecoder().decode([MusicTrack].self, from: $0) } ?? []
@@ -1704,11 +1605,9 @@ enum AppBackup {
                 writeFoundationDefaultIfChanged(incPinned, current: gate.pinnedSearchSources, key: "stv.search.pinnedSources", into: d)
             }
             if let v = hp.showChannelsTab { writeBoolDefaultIfChanged(v, current: gate.showChannelsTab, key: "stv.home.showChannels", into: d) }
-            if let v = hp.showMangaTab { writeBoolDefaultIfChanged(v, current: gate.showMangaTab, key: "stv.home.showManga", into: d) }
             if let v = hp.showNovelTab { writeBoolDefaultIfChanged(v, current: gate.showNovelTab, key: "stv.home.showNovel", into: d) }
             if let v = hp.showMusicTab { writeBoolDefaultIfChanged(v, current: gate.showMusicTab, key: "stv.home.showMusic", into: d) }
             if let v = hp.adultChannels { writeBoolDefaultIfChanged(v, current: gate.adultChannels, key: "stv.sources.adultChannels", into: d) }
-            if let v = hp.adultManga { writeBoolDefaultIfChanged(v, current: gate.adultManga, key: "stv.sources.adultManga", into: d) }
         }
 
         if let v = portable.adultUnlocked {

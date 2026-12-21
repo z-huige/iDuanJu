@@ -440,16 +440,16 @@ final class LegadoFullParityTests: XCTestCase {
         XCTAssertEqual(LegadoReplaceStore.shared.applyTitle("第一章[广告]", bookName: "测试书"), "第一章")
         XCTAssertTrue(LegadoReplaceStore.shared.exportJSON().contains("去广告"))
 
-        var imgSrc = LegadoSource(bookSourceUrl: "https://manga.test", bookSourceName: "Manga", searchUrl: "/s?k={{key}}")
+        var imgSrc = LegadoSource(bookSourceUrl: "https://img.test", bookSourceName: "Img", searchUrl: "/s?k={{key}}")
         imgSrc.bookSourceType = 2
         imgSrc.coverDecodeJs = "@js:result.map(function(b){ return b ^ 0x55; })"
         let orig = Data([0x89, 0x50, 0x4E, 0x47])
         let enc = Data(orig.map { $0 ^ 0x55 })
-        XCTAssertEqual(LegadoJsSource.decodeImageBytes(imgSrc, imageURL: "https://manga.test/1.png", data: enc, isCover: true), orig)
+        XCTAssertEqual(LegadoJsSource.decodeImageBytes(imgSrc, imageURL: "https://img.test/1.png", data: enc, isCover: true), orig)
 
-        let segs = splitChapterSegments("第一段\n<img src=\"https://manga.test/p1.jpg\"/>\n第二段")
+        let segs = splitChapterSegments("第一段\n<img src=\"https://img.test/p1.jpg\"/>\n第二段")
         XCTAssertEqual(segs.count, 3)
-        if case .image(_, let u) = segs[1] { XCTAssertEqual(u, "https://manga.test/p1.jpg") }
+        if case .image(_, let u) = segs[1] { XCTAssertEqual(u, "https://img.test/p1.jpg") }
         else { XCTFail("Expected middle image segment") }
     }
 

@@ -4,9 +4,9 @@ import MediaPlayer
 import Combine
 import UIKit
 
-/// Drives every player in the app (short drama, long video, TVBox 点播 / 直播, video books): one playback core at a time
-/// (picked per media, the other one as fallback: see `PlayerEngineSettings.order`), per-episode prepared sources,
-/// automatic failover across cores / streams / lines, neighbour preloading, resume and local progress persistence.
+/// Drives every player in the app (short drama, long video, TVBox 点播 / 直播, video books) on the system
+/// player only: per-episode prepared sources, automatic failover across streams / lines, neighbour
+/// preloading, resume and local progress persistence. Formats the system player cannot open get a toast.
 @MainActor
 final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureControllerDelegate, ObservableObject {
     /// `.remote`: upstream MP4 played by AVFoundation directly (proxy fallback).
@@ -67,9 +67,6 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     /// User-facing failure text with the AVFoundation code (so a device report pins the cause).
     static func failureText(_ e: Error?) -> String {
         guard let e else { return "播放失败，请重试" }
-        if let mpvErr = e as? MPVPlayerEngine.Failure {
-            return mpvErr.localizedDescription
-        }
         let ns = e as NSError
         let under = (ns.userInfo[NSUnderlyingErrorKey] as? NSError).map { " / \($0.code)" } ?? ""
         if let plain = plainText(ns) {
@@ -151,8 +148,6 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     /// External subtitles of the current stream (drawn by the host, listed after the embedded tracks).
     var externalSubtitles = ExternalSubtitles()
     var externalSubtitlesDisabled = false
-    /// Core playing the current episode (the view mounts its surface).
-    @Published var engineKind: PlayerEngineKind = .avplayer
     @Published var muted = false
     @Published var autoNext: Bool = UserDefaults.standard.object(forKey: "stv.player.autoNext") as? Bool ?? true {
         didSet {
@@ -200,27 +195,13 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     var lastPrefetchPoll = Date.distantPast
 
     let av: AVPlayerEngine
-    var mpvInstance: MPVPlayerEngine?
-    var mpvInitAttempted = false
-    var mpv: MPVPlayerEngine? {
-        if !mpvInitAttempted {
-            mpvInitAttempted = true
-            do { mpvInstance = try MPVPlayerEngine() } catch {
-                #if DEBUG
-                NSLog("%@", "[STV] MPVKit unavailable: \(error)")
-                #endif
-            }
-        }
-        return mpvInstance
-    }
     var engine: PlayerEngine
     /// What has already been tried for an episode. Reset when the user picks something by hand.
     struct Attempts {
-        var engines: Set<PlayerEngineKind> = []
         var streams: Set<String> = []
         var lines: Set<Int> = []
         var switches = 0
-        /// Every failure counts, so a source that plays a frame and dies again cannot loop between cores forever.
+        /// Every failure counts, so a source that plays a frame and dies again cannot loop forever.
         var failures = 0
     }
     static let maxFailures = 6
@@ -249,8 +230,6 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     /// Consecutive seconds where audio/clock kept advancing while the inline video surface reported unhealthy (black screen).
     var blackScreenSeconds = 0.0
     var surfaceRecoveryAttempted = false
-    /// Where a file stopped long before its end.
-    var earlyEnd: (index: Int, at: Double)?
     var nextPrepared = false
     /// A seek in flight: ticks keep showing the target until the core settles there, so the knob never snaps back to 0.
     var seekHold: (target: Double, until: CFTimeInterval, hardUntil: CFTimeInterval)?
@@ -266,10 +245,10 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     var pipIdentity: ObjectIdentifier?
     var timer: Timer?
     var sharedCommandsRegistered = false
-    /// Aspect fill (view toggle) applied to whichever core is mounted.
+    /// Aspect fill (view toggle) applied to the mounted surface.
     var fill = false { didSet { engine.fill = fill } }
     /// Current playhead of the active core (danmaku clock).
-    /// The core's clock only moves ~5×/s (Aether publishes at ~10 Hz), so drawing straight from it makes
+    /// The core's clock only moves ~4×/s, so drawing straight from it makes
     /// scrolling comments step. Between core ticks this extrapolates with wall time at the playback rate;
     /// a jump (seek, stall, new episode) re-anchors immediately, small drift is pulled in gently.
     var playhead: Double {
@@ -353,18 +332,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         self.sourceResolver = resolve
         let a = AVPlayerEngine()
         self.av = a
-        if let engine {
-            self.engine = engine
-            self.engineKind = engine.kind
-        } else if PlayerEngineSettings.preferred == .mpv, let m = try? MPVPlayerEngine() {
-            self.mpvInitAttempted = true
-            self.mpvInstance = m
-            self.engine = m
-            self.engineKind = .mpv
-        } else {
-            self.engine = a
-            self.engineKind = .avplayer
-        }
+        self.engine = engine ?? a
         super.init()
     }
 
@@ -404,7 +372,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
 
     func startTimer() {
         guard !teardownCompleted, timer == nil else { return }
-        // One clock for both cores (AVPlayer periodic observers do not exist on MPV).
+        // One clock polling the core (no AVPlayer periodic observer).
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -423,7 +391,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         }
     }
 
-    /// Lock-screen / headset commands for either playback core.
+    /// Lock-screen / headset commands.
     func registerSharedCommands() {
         guard !sharedCommandsRegistered else { return }
         sharedCommandsRegistered = true
@@ -498,8 +466,6 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         clearQueuedNextItem()
         suppliedEngine?.stop()
         av.stop()
-        mpvInstance?.shutdown()
-        mpvInstance = nil
         if sharedCommandsRegistered {
             let c = MPRemoteCommandCenter.shared()
             [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand].forEach { $0.removeTarget(self) }
