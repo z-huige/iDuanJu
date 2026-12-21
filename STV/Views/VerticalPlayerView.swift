@@ -71,6 +71,13 @@ struct PlayerScreen: View {
     /// PR10 7cda81c: suppress centre transport until an explicit reveal after an episode change.
     @State private var centerSuppressed = false
     @State private var scrubbing = false
+    /// Long-form native player: modal full-screen presentation state. `nativeDismissKeepsPage`
+    /// distinguishes PiP takeover / error reveal (stay on the host page) from the system close
+    /// button (leave the page, coordinator teardown runs in onDisappear).
+    @State private var nativePresented = false
+    @State private var nativeDismissKeepsPage = false
+    @State private var nativeClosedByUser = false
+    @State private var nativeDismissingForError = false
     @State private var locked = false
     @State private var altSources: [HGSeries] = []
     /// nil = not searched yet, false = searching, true = done.
@@ -150,17 +157,38 @@ struct PlayerScreen: View {
         series.source.isLongVideo && !series.source.isLivePlugin && co.detail?.isLive != true
     }
 
+    /// Present the native player only once an episode is actually ready: before that the host
+    /// page shows loading / unsupported-format toast / error card, none of which a modal
+    /// presentation may cover. Auto-advance keeps the cover up (already presented); a final
+    /// failure dismisses it to reveal the error card with retry.
+    private var nativeReady: Bool {
+        useNativePlayer && co.current != nil && co.readyIndex == co.current
+    }
+    private var nativeErrorVisible: Bool {
+        guard useNativePlayer, let cur = co.current else { return false }
+        return co.readyIndex != cur && co.errors[cur] != nil
+    }
+
     @ViewBuilder private var nativePlayerBody: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
-            if co.current != nil {
-                NativePlayerView(player: co.av.player) { active in co.pipActive = active }
-                    .ignoresSafeArea()
-            } else if let loadError {
+            if let loadError, co.current == nil {
                 ErrorStateView(error: loadError) { Task { await load() } }
             } else {
                 Group { if series.cover.isEmpty { Color.black } else { PosterBackdrop(url: series.cover) } }
-                    .overlay(PlayerLoading())
+                    .overlay {
+                        if co.pipActive {
+                            Text("画中画播放中").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        } else if nativeReady && !nativePresented {
+                            Button("继续播放") { nativeClosedByUser = false; nativePresented = true }
+                                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                                .padding(.horizontal, 18).padding(.vertical, 10)
+                                .background(Color.black.opacity(0.45), in: Capsule())
+                                .accessibilityIdentifier("player.nativeResume")
+                        } else {
+                            PlayerLoading()
+                        }
+                    }
             }
             if let cur = co.current, co.readyIndex != cur, let error = co.errors[cur] {
                 PlayerErrorCard(message: error, canVerify: co.verifyTargets[cur] != nil,
@@ -170,7 +198,8 @@ struct PlayerScreen: View {
                                 onRetry: { co.retry(cur) })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            // Native controls have no back button when embedded; keep our own way out.
+            // Host-page way out while loading / on error / in PiP. Inside the modal native
+            // player the system close button (top-left, first) is the only exit — no overlay.
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
@@ -193,8 +222,52 @@ struct PlayerScreen: View {
                     .allowsHitTesting(false).accessibilityIdentifier("player.osd")
             }
         }
-        .onAppear { co.av.nativeControlsActive = true }
+        .onAppear {
+            co.av.nativeControlsActive = true
+            OrientationGate.unlock()   // native full-screen rotates freely
+        }
         .onDisappear { co.av.nativeControlsActive = false }
+        .task(id: nativeReady) {
+            guard nativeReady, !nativePresented, !nativeClosedByUser else { return }
+            nativePresented = true
+        }
+        .compatOnChange(of: nativeErrorVisible) { visible in
+            // Final failure while the native player is up: reveal the host error card.
+            guard visible, nativePresented else { return }
+            nativeDismissKeepsPage = true
+            nativeDismissingForError = true
+            nativePresented = false
+        }
+        .fullScreenCover(isPresented: $nativePresented, onDismiss: {
+            if nativeDismissKeepsPage {
+                nativeDismissKeepsPage = false
+            } else {
+                dismiss()   // system close button: leave the page (teardown in onDisappear)
+            }
+        }) {
+            NativePlayerView(player: co.av.player,
+                             onPiPChange: { active in co.pipActive = active },
+                             onEndFullScreen: {
+                                 // PiP takeover also ends full-screen presentation, but the
+                                 // page (and playback) must stay alive behind the PiP window.
+                                 // A programmatic dismiss to reveal the error card likewise
+                                 // is not the user closing the player.
+                                 if nativeDismissingForError {
+                                     nativeDismissingForError = false
+                                     nativeDismissKeepsPage = true
+                                 } else {
+                                     nativeDismissKeepsPage = co.pipActive
+                                     if !co.pipActive { nativeClosedByUser = true }
+                                 }
+                                 nativePresented = false
+                             },
+                             onRestorePiP: { completion in
+                                 nativeClosedByUser = false
+                                 nativePresented = true
+                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { completion(true) }
+                             })
+                .ignoresSafeArea()
+        }
     }
 
     var body: some View {
@@ -384,12 +457,12 @@ struct PlayerScreen: View {
         .task {
             // Portrait videos lock auto-rotation to portrait on phones so tilting the phone never
             // flips vertical short dramas sideways; landscape videos unlock sensor rotation.
-            if isPortraitVideo { OrientationGate.lockPortrait() } else { OrientationGate.unlock() }
+            if isPortraitVideo && !useNativePlayer { OrientationGate.lockPortrait() } else { OrientationGate.unlock() }
             co.start()
             if co.current == nil { await load() }
         }
         .compatOnChange(of: isPortraitVideo) { portrait in
-            if portrait {
+            if portrait && !useNativePlayer {
                 if !landscape { OrientationGate.lockPortrait() }
             } else {
                 OrientationGate.unlock()
