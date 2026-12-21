@@ -38,6 +38,10 @@ import UIKit
     private var mediaResetObserver: NSObjectProtocol?
     private weak var pipController: AVPictureInPictureController?
     private var isPiPActive = false
+    /// Long-form video plays in AVPlayerViewController: its inline play/pause buttons set
+    /// `player.rate` directly, like the PiP overlay, and must reach the coordinator so
+    /// wantsPlayback / prefetch / history stay in sync.
+    var nativeControlsActive = false
     private var generation = 0
     private var queuedItem: AVPlayerItem?
     private var queuedIndex: Int?
@@ -61,7 +65,7 @@ import UIKit
             // Only forward native AVKit Picture-in-Picture overlay button commands; during inline playback
             // lock-screen / headset controls route through `MPRemoteCommandCenter`, so delayed `FigPlayer`
             // rate echoes from rapid seeks and episode transitions must never toggle coordinator state.
-            guard let self, self.isPiPActive || self.pipController?.isPictureInPictureActive == true else { return }
+            guard let self, self.nativeControlsActive || self.isPiPActive || self.pipController?.isPictureInPictureActive == true else { return }
             self.onPlaybackRequested?(playing)
         }
         mediaResetObserver = NotificationCenter.default.addObserver(

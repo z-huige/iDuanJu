@@ -10,6 +10,9 @@ extension PlaybackCoordinator {
 
     /// (Re)build the PiP controller when the active core's picture route changes.
     func refreshPiP() {
+        // Long-form video in AVPlayerViewController owns PiP itself; never build a second
+        // controller on the (unmounted) custom surface.
+        if av.nativeControlsActive { return }
         let id = engine.pipIdentity
         guard id != pipIdentity else { return }
         guard !pipActive else { return }                 // never swap under a live PiP window

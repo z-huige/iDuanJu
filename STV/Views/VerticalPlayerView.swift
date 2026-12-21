@@ -143,7 +143,65 @@ struct PlayerScreen: View {
         return CGRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h)
     }
 
+    /// Long-form video uses Apple's player UI instead of the custom chrome/gesture stack
+    /// (custom scrubbing froze the UI on long drags). Live channels keep the custom UI
+    /// (channel list/replay); short dramas are untouched.
+    private var useNativePlayer: Bool {
+        series.source.isLongVideo && !series.source.isLivePlugin && co.detail?.isLive != true
+    }
+
+    @ViewBuilder private var nativePlayerBody: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            if co.current != nil {
+                NativePlayerView(player: co.av.player) { active in co.pipActive = active }
+                    .ignoresSafeArea()
+            } else if let loadError {
+                ErrorStateView(error: loadError) { Task { await load() } }
+            } else {
+                Group { if series.cover.isEmpty { Color.black } else { PosterBackdrop(url: series.cover) } }
+                    .overlay(PlayerLoading())
+            }
+            if let cur = co.current, co.readyIndex != cur, let error = co.errors[cur] {
+                PlayerErrorCard(message: error, canVerify: co.verifyTargets[cur] != nil,
+                                hasLines: false,
+                                onVerify: { verifyTarget = co.verifyTargets[cur] },
+                                onLines: {},
+                                onRetry: { co.retry(cur) })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            // Native controls have no back button when embedded; keep our own way out.
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Color.black.opacity(0.35), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressScale())
+            .padding(.leading, 14)
+            .padding(.top, 8)
+            .accessibilityLabel("返回")
+            .accessibilityIdentifier("player.nativeBack")
+            if let osd {
+                Text(osd).font(.subheadline.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .liquidGlass(corner: 20, tone: .panel, onMedia: true)
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false).accessibilityIdentifier("player.osd")
+            }
+        }
+        .onAppear { co.av.nativeControlsActive = true }
+        .onDisappear { co.av.nativeControlsActive = false }
+    }
+
     var body: some View {
+        Group {
+        if useNativePlayer {
+            nativePlayerBody
+        } else {
         HStack(spacing: 0) {
         GeometryReader { outer in
             let ins = outer.safeAreaInsets
@@ -307,6 +365,8 @@ struct PlayerScreen: View {
             padSplitDrawer
                 .frame(width: 340)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+        }
         }
         }
         .background(Color.black.ignoresSafeArea())
