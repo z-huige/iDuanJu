@@ -1076,45 +1076,6 @@ struct PosterCellView: View {
     }
 }
 
-/// Ranked list row from #4 on (`.rrow`): numeral · 62×84 poster · title, tags, episodes + heat.
-struct RankListRow: View {
-    let series: HGSeries
-    let rank: Int
-    @Environment(\.zoomNS) private var ns
-    var body: some View {
-        NavigationLink(value: Route.series(series)) {
-            HStack(spacing: 12) {
-                Text("\(rank)").font(.system(size: 20, weight: .heavy)).italic()
-                    .foregroundStyle(STVTheme.rankColor(rank)).frame(width: 26)
-                    .minimumScaleFactor(0.6).lineLimit(1)
-                CoverView(url: series.cover, corner: 9, maxPixelSize: CoverPixels.thumb).frame(width: 62, height: 84).continuityZoomSource(series.id, in: ns)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(series.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(STVTheme.text).lineLimit(1)
-                    let tags = Array((series.tags + (series.isNew ? ["新剧"] : [])).prefix(3))
-                    if !tags.isEmpty {
-                        HStack(spacing: 5) { ForEach(tags, id: \.self) { DSTag(text: $0) } }.padding(.top, 6)
-                    }
-                    HStack(spacing: 5) {
-                        if let e = DS.episodes(series) { Text(e) }
-                        if series.playCount > 0 {
-                            HStack(spacing: 2) {
-                                Image(systemName: "flame").font(.system(size: 11, weight: .semibold))
-                                Text(DS.count(series.playCount))
-                            }
-                            .fontWeight(.semibold).foregroundStyle(STVTheme.accentWarm)
-                        }
-                    }
-                    .font(.system(size: 12)).foregroundStyle(STVTheme.secondary).padding(.top, 7)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.vertical, 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressScale(scale: 0.98))
-    }
-}
-
 /// Hairline separator (`+ .row { border-top }`).
 struct Hairline: View {
     var body: some View { STVTheme.hairline.frame(height: 1) }

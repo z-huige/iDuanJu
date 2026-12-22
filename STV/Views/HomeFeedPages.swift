@@ -473,7 +473,7 @@ struct HomeFeedPage: View {
         .task(id: legacyReloadKey) { await reloadLegacyIfStale() }
     }
 
-    /// ui-redesign 10: secondary boards are the same segmented control as 找剧.
+    /// ui-redesign 10: secondary boards use the segmented control.
     private var subChips: some View {
         SegmentedTabs(items: source.subs, selection: $tab, label: \.subLabel, idPrefix: "home.sub")
             .padding(.horizontal, gutter)
@@ -1240,3 +1240,73 @@ private struct DynamicSiteFeed: View {
     }
 }
 
+// MARK: - Inline filter panel controls (shared by Home feed filter drawer)
+
+extension HGFilterRow {
+    /// Year dimensions carry 15–30+ numeric values that are tedious to swipe horizontally; use a native dropdown menu.
+    var prefersDropdown: Bool {
+        type == "year" || name.contains("年份") || name.contains("年代")
+    }
+}
+
+struct FilterDropdownPicker: View {
+    let rowName: String
+    let options: [HGFilterOption]
+    @Binding var selection: HGFilterOption
+    var idPrefix: String = "filter.dropdown"
+
+    private func title(for opt: HGFilterOption) -> String {
+        opt.id.isEmpty ? "全部\(rowName)" : opt.name
+    }
+
+    var body: some View {
+        let isAll = selection.id.isEmpty
+        HStack(spacing: 6) {
+            Menu {
+                ForEach(options) { opt in
+                    Button {
+                        DS.tick()
+                        selection = opt
+                    } label: {
+                        if opt.id == selection.id {
+                            Label(title(for: opt), systemImage: "checkmark")
+                        } else {
+                            Text(title(for: opt))
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(title(for: selection))
+                        .font(.system(size: 13.5, weight: isAll ? .medium : .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .opacity(0.75)
+                }
+                .foregroundStyle(isAll ? STVTheme.text : STVTheme.onAccent)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(Capsule().fill(isAll ? STVTheme.glass : STVTheme.accent))
+                .contentShape(Capsule())
+            }
+            .accessibilityIdentifier("\(idPrefix).dropdown")
+
+            if !isAll, let allOpt = options.first {
+                Button {
+                    DS.tick()
+                    selection = allOpt
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(STVTheme.tertiary)
+                        .frame(width: 26, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScale())
+                .accessibilityLabel("清除\(rowName)")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}

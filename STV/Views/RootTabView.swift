@@ -29,7 +29,7 @@ extension EnvironmentValues {
     }
 }
 
-/// 四个根页面 + 窄屏底部悬浮玻璃胶囊 / 平板宽屏左侧悬浮玻璃导航轨（系统 TabBar 隐藏）。
+/// 根页面 + 窄屏底部悬浮玻璃胶囊 / 平板宽屏左侧悬浮玻璃导航轨（系统 TabBar 隐藏）。
 /// 导航栏只在根页面显示；进入详情 / 播放器等二级页面时隐藏。
 struct RootTabView: View {
     struct TabItem: Identifiable, Equatable {
@@ -68,7 +68,6 @@ struct RootTabView: View {
     static func defaultTitle(for key: String) -> String {
         switch key {
         case "home": return "首页"
-        case "discover": return "找剧"
         case "music": return "音乐"
         case "novel": return "小说"
         case "profile": return "我的"
@@ -84,7 +83,6 @@ struct RootTabView: View {
     ) -> [TabItem] {
         let catalog: [String: (id: Int, title: String, symbol: String, glyph: YMTabGlyph?)] = [
             "home": (0, "首页", "house.fill", .home),
-            "discover": (2, "找剧", "square.grid.2x2.fill", .discover),
             "music": (musicTabId, "音乐", "music.note", .music),
             "novel": (novelTabId, "小说", "book.closed.fill", nil),
             "profile": (profileTabId, "我的", "person.crop.circle.fill", .profile),
@@ -115,7 +113,8 @@ struct RootTabView: View {
             initial = Self.musicTabId
         } else if env["STV_HOME_TAB"] == "novel" || env["STV_HOME_SRC"] == "novel" {
             initial = Self.novelTabId
-        } else if let raw = env["STV_TAB"], let idx = Int(raw), (0...Self.novelTabId).contains(idx) {
+        } else if let raw = env["STV_TAB"], let idx = Int(raw),
+                  [0, Self.musicTabId, Self.profileTabId, Self.searchTabId, Self.novelTabId].contains(idx) {
             initial = idx
         } else {
             initial = 0
@@ -359,7 +358,6 @@ struct RootTabView: View {
         ZStack {
             let railInset: CGFloat = metrics.useRail ? metrics.railWidth : 0
             tabSlot(0, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { HomeView() }
-            tabSlot(2, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { CategoryView() }
             if gate.showMusicTab {
                 tabSlot(Self.musicTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { MusicHomeView(isRootTab: true) }
             }
@@ -439,7 +437,6 @@ struct RootTabView: View {
     private func nativeTabRootContent(_ idx: Int) -> some View {
         switch idx {
         case 0: HomeView()
-        case 2: CategoryView()
         case Self.musicTabId: MusicHomeView(isRootTab: true)
         case Self.novelTabId: NovelHomeView(embedded: false)
         case Self.profileTabId: ProfileView()

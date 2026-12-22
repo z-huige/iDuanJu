@@ -71,7 +71,7 @@ final class SyncArchiveAdapterTests: XCTestCase {
         XCTAssertFalse(SyncDefaultsKeys.isThreeWay(SourceGate.bottomTabLabelsKey))
 
         let custom = Portable.HomePrefs(
-            bottomTabOrder: ["discover", "comic", "home", "telegram", "profile"],
+            bottomTabOrder: ["live", "comic", "home", "telegram", "profile"],
             bottomTabLabels: ["home": "片库", "comic": "漫展"]
         )
         let reset = Portable.HomePrefs(
@@ -94,7 +94,7 @@ final class SyncArchiveAdapterTests: XCTestCase {
             base: archive(home: reset, adultUnlocked: false),
             remote: archive(home: reset, adultUnlocked: false)
         )
-        XCTAssertEqual(afterLocalEdit.portable?.homePrefs?.bottomTabOrder, ["discover", "comic", "home", "telegram", "profile"])
+        XCTAssertEqual(afterLocalEdit.portable?.homePrefs?.bottomTabOrder, ["live", "comic", "home", "telegram", "profile"])
         XCTAssertEqual(afterLocalEdit.portable?.homePrefs?.bottomTabLabels, ["home": "片库", "comic": "漫展"])
     }
 
@@ -117,19 +117,19 @@ final class SyncArchiveAdapterTests: XCTestCase {
         XCTAssertEqual(emptyArchive.portable?.homePrefs?.bottomTabLabels, [:])
 
         // 2. Roundtrip custom order + labels including desktop foreign keys ("comic", "telegram").
-        UserDefaults.standard.set(["discover", "comic", "home", "telegram", "profile"], forKey: SourceGate.bottomTabOrderKey)
+        UserDefaults.standard.set(["live", "comic", "home", "telegram", "profile"], forKey: SourceGate.bottomTabOrderKey)
         gate.reloadFromDefaults()
         gate.setBottomTabLabel("追剧", for: "home")
         gate.setBottomTabLabel("频道", for: "telegram")
         let customData = try await AppBackup.createBackupData()
         let customArchive = try AppBackup.decodeArchive(customData)
-        XCTAssertEqual(customArchive.portable?.homePrefs?.bottomTabOrder, ["discover", "comic", "home", "telegram", "profile"])
+        XCTAssertEqual(customArchive.portable?.homePrefs?.bottomTabOrder, ["live", "comic", "home", "telegram", "profile"])
         XCTAssertEqual(customArchive.portable?.homePrefs?.bottomTabLabels, ["home": "追剧", "telegram": "频道"])
 
         // 3. Restore custom backup after resetting local.
         gate.resetBottomTabs()
         _ = try await AppBackup.restore(from: customData)
-        XCTAssertEqual(gate.bottomTabOrder, ["discover", "comic", "home", "telegram", "profile"])
+        XCTAssertEqual(gate.bottomTabOrder, ["live", "comic", "home", "telegram", "profile"])
         XCTAssertEqual(gate.bottomTabLabels, ["home": "追剧", "telegram": "频道"])
 
         // 4. Restore empty backup propagates explicit reset.

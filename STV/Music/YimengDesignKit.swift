@@ -186,7 +186,6 @@ struct YMAnimatedWave: View {
 /// Unified Yimeng hand-drawn double-pass crayon tab glyphs (1:1 with YMIcons.swift).
 enum YMTabGlyph: Int {
     case home = 0
-    case discover = 1
     case music = 2
     case profile = 3
     case search = 4
@@ -208,14 +207,6 @@ enum YMTabGlyph: Int {
             p.addLine(to: CGPoint(x: 0.22, y: 0.46))
             p.addLine(to: CGPoint(x: 0.12, y: 0.46))
             p.closeSubpath()
-            unit = p
-        case .discover:
-            var p = Path()
-            let r: CGFloat = 0.08
-            p.addRoundedRect(in: CGRect(x: 0.16, y: 0.16, width: 0.28, height: 0.28), cornerSize: CGSize(width: r, height: r))
-            p.addRoundedRect(in: CGRect(x: 0.56, y: 0.16, width: 0.28, height: 0.28), cornerSize: CGSize(width: r, height: r))
-            p.addRoundedRect(in: CGRect(x: 0.16, y: 0.56, width: 0.28, height: 0.28), cornerSize: CGSize(width: r, height: r))
-            p.addRoundedRect(in: CGRect(x: 0.56, y: 0.56, width: 0.28, height: 0.28), cornerSize: CGSize(width: r, height: r))
             unit = p
         case .music:
             var p = Path()

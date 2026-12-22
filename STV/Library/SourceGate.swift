@@ -232,7 +232,7 @@ final class SourceGate: ObservableObject {
     // MARK: Bottom tab ordering & naming
 
     nonisolated static let bottomTabLabelMaxLength = 12
-    nonisolated static let defaultBottomTabKeys: [String] = ["home", "discover", "music", "novel", "profile"]
+    nonisolated static let defaultBottomTabKeys: [String] = ["home", "music", "novel", "profile"]
 
     nonisolated static func sanitizeBottomTabOrder(_ raw: [String]) -> [String] {
         var seen = Set<String>()
@@ -257,7 +257,7 @@ final class SourceGate: ObservableObject {
     }
 
     nonisolated static func orderedBottomTabKeys(showMusic: Bool, showNovel: Bool, savedOrder: [String]) -> [String] {
-        var visible: [String] = ["home", "discover"]
+        var visible: [String] = ["home"]
         if showMusic { visible.append("music") }
         if showNovel { visible.append("novel") }
         visible.append("profile")
