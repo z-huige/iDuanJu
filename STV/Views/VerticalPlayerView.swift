@@ -157,12 +157,18 @@ struct PlayerScreen: View {
         series.source.isLongVideo && !series.source.isLivePlugin && co.detail?.isLive != true
     }
 
-    /// Present the native player only once an episode is actually ready: before that the host
-    /// page shows loading / unsupported-format toast / error card, none of which a modal
-    /// presentation may cover. Auto-advance keeps the cover up (already presented); a final
-    /// failure dismisses it to reveal the error card with retry.
+    /// Present the native player immediately on entering the page — no loading host page in
+    /// between (entering and leaving both used to flash it). The native UI shows its own
+    /// spinner while the coordinator resolves/loads; the host underneath stays plain black.
+    /// Only a final failure (error card / detail load error) or PiP keeps the cover down.
+    /// Auto-advance keeps the cover up (already presented); retry clears the error, which
+    /// flips this back to true and re-presents.
     private var nativeReady: Bool {
         useNativePlayer && co.current != nil && co.readyIndex == co.current
+    }
+    private var nativeShouldPresent: Bool {
+        useNativePlayer && !nativeClosedByUser && !co.pipActive
+            && loadError == nil && !nativeErrorVisible
     }
     private var nativeErrorVisible: Bool {
         guard useNativePlayer, let cur = co.current else { return false }
@@ -174,22 +180,22 @@ struct PlayerScreen: View {
             Color.black.ignoresSafeArea()
             if let loadError, co.current == nil {
                 ErrorStateView(error: loadError) { Task { await load() } }
-            } else {
-                Group { if series.cover.isEmpty { Color.black } else { PosterBackdrop(url: series.cover) } }
-                    .overlay {
-                        if co.pipActive {
-                            Text("画中画播放中").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                        } else if nativeReady && !nativePresented {
-                            Button("继续播放") { nativeClosedByUser = false; nativePresented = true }
-                                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                                .padding(.horizontal, 18).padding(.vertical, 10)
-                                .background(Color.black.opacity(0.45), in: Capsule())
-                                .accessibilityIdentifier("player.nativeResume")
-                        } else {
-                            PlayerLoading()
-                        }
-                    }
+            } else if co.pipActive {
+                Text("画中画播放中").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if nativeReady && !nativePresented && nativeClosedByUser {
+                // PiP window closed without restoring: offer a way back in. (Plain entry and
+                // exit never land here — the cover presents immediately and the system close
+                // button leaves the page outright, so no loading host page is ever shown.)
+                Button("继续播放") { nativeClosedByUser = false; nativePresented = true }
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .background(Color.black.opacity(0.45), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("player.nativeResume")
             }
+            // Otherwise: plain black host under the modal native player. No poster, no
+            // loading indicator — the native UI owns loading presentation.
             if let cur = co.current, co.readyIndex != cur, let error = co.errors[cur] {
                 PlayerErrorCard(message: error, canVerify: co.verifyTargets[cur] != nil,
                                 hasLines: false,
@@ -198,8 +204,9 @@ struct PlayerScreen: View {
                                 onRetry: { co.retry(cur) })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            // Host-page way out while loading / on error / in PiP. Inside the modal native
-            // player the system close button (top-left, first) is the only exit — no overlay.
+            // Host-page way out on error / in PiP / on the resume state. Inside the modal
+            // native player the system close button (top-left, first) is the only exit.
+            if loadError != nil || nativeErrorVisible || co.pipActive || nativeClosedByUser {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
@@ -213,6 +220,7 @@ struct PlayerScreen: View {
             .padding(.top, 8)
             .accessibilityLabel("返回")
             .accessibilityIdentifier("player.nativeBack")
+            }
             if let osd {
                 Text(osd).font(.subheadline.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center)
                     .padding(.horizontal, 16).padding(.vertical, 10)
@@ -227,13 +235,21 @@ struct PlayerScreen: View {
             OrientationGate.unlock()   // native full-screen rotates freely
         }
         .onDisappear { co.av.nativeControlsActive = false }
-        .task(id: nativeReady) {
-            guard nativeReady, !nativePresented, !nativeClosedByUser else { return }
+        .task(id: nativeShouldPresent) {
+            guard nativeShouldPresent, !nativePresented else { return }
             nativePresented = true
         }
         .compatOnChange(of: nativeErrorVisible) { visible in
-            // Final failure while the native player is up: reveal the host error card.
+            // Final failure while the native player is up: reveal the host error card
+            // (unsupported-format toast rides along as the OSD on the host).
             guard visible, nativePresented else { return }
+            nativeDismissKeepsPage = true
+            nativeDismissingForError = true
+            nativePresented = false
+        }
+        .compatOnChange(of: loadError != nil) { failed in
+            // Detail load failed before any episode existed: same reveal as playback error.
+            guard failed, nativePresented else { return }
             nativeDismissKeepsPage = true
             nativeDismissingForError = true
             nativePresented = false
@@ -246,7 +262,10 @@ struct PlayerScreen: View {
             }
         }) {
             NativePlayerView(player: co.av.player,
-                             onPiPChange: { active in co.pipActive = active },
+                             onPiPChange: { active in
+                                 co.pipActive = active
+                                 if !active && !nativePresented { nativeClosedByUser = true }
+                             },
                              onEndFullScreen: {
                                  // PiP takeover also ends full-screen presentation, but the
                                  // page (and playback) must stay alive behind the PiP window.
