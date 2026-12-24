@@ -3,6 +3,26 @@ import AVFoundation
 import AVKit
 import UIKit
 
+/// Pushed player host paints black and enables edge-pop; embedded in the detail page both
+/// would cover/interfere with the detail page underneath, so the launch host opts out.
+private struct PlayerHostBackground: ViewModifier {
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        if enabled {
+            content.background(Color.black.ignoresSafeArea()).background(InteractivePopEnabler())
+        } else { content }
+    }
+}
+
+/// Player pages force dark; embedded in the detail page that would flip the detail page
+/// underneath during loading, so the launch host opts out.
+private struct PlayerDarkScheme: ViewModifier {
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        if enabled { content.stvLocalColorScheme(.dark) } else { content }
+    }
+}
+
 /// Idle-timer policy for video playback so active long-video watching prevents screen auto-lock.
 enum PlaybackIdleTimerPolicy {
     static func shouldKeepScreenAwake(
@@ -51,6 +71,11 @@ struct PlayerScreen: View {
     let series: HGSeries
     let startIndex: Int?
     private let suppliedDetail: HGSeriesDetail?
+    /// Embedded in the detail page (long-video launch): the host stays transparent so the
+    /// detail page shows through while loading, and exits go through `onExit` (removing this
+    /// view) instead of navigation dismiss. Full-screen presentation is unchanged.
+    let embeddedInDetail: Bool
+    var onExit: (() -> Void)?
     var onSwitchSeries: (HGSeries) -> Void = { _ in }
     @StateObject private var co: PlaybackCoordinator
     @State private var seasons: [HGSeries] = []
@@ -107,6 +132,11 @@ struct PlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var library = LibraryStore.shared
 
+    /// Leave the player: embedded launches are removed by the detail page, pushed pages pop.
+    private func exitPage() {
+        if let onExit { onExit() } else { dismiss() }
+    }
+
     private var keepScreenAwake: Bool {
         PlaybackIdleTimerPolicy.shouldKeepScreenAwake(
             paused: co.paused,
@@ -122,8 +152,9 @@ struct PlayerScreen: View {
         layoutMetrics.isTabletCanvas && layoutMetrics.isLandscape && layoutMetrics.width >= 840 && aspect < 1.0 && !co.pipActive && !co.episodes.isEmpty
     }
 
-    init(series: HGSeries, startIndex: Int?, detail: HGSeriesDetail? = nil, resolve: ((Int) async throws -> PlaybackCoordinator.Source)? = nil, onSwitchSeries: @escaping (HGSeries) -> Void = { _ in }) {
+    init(series: HGSeries, startIndex: Int?, detail: HGSeriesDetail? = nil, resolve: ((Int) async throws -> PlaybackCoordinator.Source)? = nil, embeddedInDetail: Bool = false, onExit: (() -> Void)? = nil, onSwitchSeries: @escaping (HGSeries) -> Void = { _ in }) {
         self.series = series; self.startIndex = startIndex; self.onSwitchSeries = onSwitchSeries
+        self.embeddedInDetail = embeddedInDetail; self.onExit = onExit
         suppliedDetail = detail
         _co = StateObject(wrappedValue: PlaybackCoordinator(series: series, resolve: resolve))
     }
@@ -157,57 +188,115 @@ struct PlayerScreen: View {
         series.source.isLongVideo && !series.source.isLivePlugin && co.detail?.isLive != true
     }
 
-    /// Present the native player immediately on entering the page — no loading host page in
-    /// between (entering and leaving both used to flash it). The native UI shows its own
-    /// spinner while the coordinator resolves/loads; the host underneath stays plain black.
-    /// Only a final failure (error card / detail load error) or PiP keeps the cover down.
-    /// Auto-advance keeps the cover up (already presented); retry clears the error, which
-    /// flips this back to true and re-presents.
+    /// Present the native player only once the episode is actually ready: until then the host
+    /// shows the loading pill — over the detail page itself when embedded (tap play → detail
+    /// page loading → full-screen), or over a plain black host for direct entries. Presenting
+    /// early left a black full-screen page with no loading indicator. A final failure keeps
+    /// the cover down and reveals the error card instead; auto-advance keeps the cover up
+    /// (already presented); retry clears the error, readiness flips this back to true.
     private var nativeReady: Bool {
         useNativePlayer && co.current != nil && co.readyIndex == co.current
     }
     private var nativeShouldPresent: Bool {
-        useNativePlayer && !nativeClosedByUser && !co.pipActive
+        nativeReady && !nativeClosedByUser && !co.pipActive
             && loadError == nil && !nativeErrorVisible
+    }
+    /// Host is waiting for the episode to become playable (resolving / pre-buffering).
+    private var nativeLoading: Bool {
+        useNativePlayer && !nativePresented && !co.pipActive
+            && loadError == nil && !nativeErrorVisible
+            && !(nativeReady && nativeClosedByUser)
     }
     private var nativeErrorVisible: Bool {
         guard useNativePlayer, let cur = co.current else { return false }
         return co.readyIndex != cur && co.errors[cur] != nil
     }
 
+    /// Loading pill shown on the host while the episode resolves/pre-buffers. Embedded, it
+    /// floats over the detail page (which stays visible and usable); cancelling removes the
+    /// launch entirely, so a late-ready episode can never pop full-screen uninvited.
+    private var nativeLoadingPill: some View {
+        HStack(spacing: 14) {
+            PlayerLoading(text: "正在加载…")
+            Button("取消") { exitPage() }
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Color.white.opacity(0.16), in: Capsule())
+                .contentShape(Capsule())
+                .accessibilityIdentifier("player.nativeCancel")
+        }
+        .padding(.horizontal, 20).padding(.vertical, 14)
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+    }
+
+    private var nativeCloseButton: some View {
+        Button("关闭") { exitPage() }
+            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 18).padding(.vertical, 9)
+            .background(Color.black.opacity(0.45), in: Capsule())
+            .contentShape(Capsule())
+            .accessibilityIdentifier("player.nativeClose")
+    }
+
     @ViewBuilder private var nativePlayerBody: some View {
         ZStack(alignment: .topLeading) {
-            Color.black.ignoresSafeArea()
+            // Embedded in the detail page the host is transparent: loading/error/PiP states
+            // float over the detail page instead of replacing it with a new page.
+            if !embeddedInDetail { Color.black.ignoresSafeArea() }
             if let loadError, co.current == nil {
-                ErrorStateView(error: loadError) { Task { await load() } }
+                VStack(spacing: 12) {
+                    ErrorStateView(error: loadError) { Task { await load() } }
+                    if embeddedInDetail { nativeCloseButton }
+                }
+                .padding(.horizontal, 20).padding(.vertical, embeddedInDetail ? 16 : 0)
+                .background(embeddedInDetail ? Color.black.opacity(0.55) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if co.pipActive {
-                Text("画中画播放中").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                HStack(spacing: 14) {
+                    Text("画中画播放中").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    if embeddedInDetail { nativeCloseButton }
+                }
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .padding(.bottom, embeddedInDetail ? 96 : 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: embeddedInDetail ? .bottom : .center)
             } else if nativeReady && !nativePresented && nativeClosedByUser {
-                // PiP window closed without restoring: offer a way back in. (Plain entry and
-                // exit never land here — the cover presents immediately and the system close
-                // button leaves the page outright, so no loading host page is ever shown.)
-                Button("继续播放") { nativeClosedByUser = false; nativePresented = true }
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 18).padding(.vertical, 10)
-                    .background(Color.black.opacity(0.45), in: Capsule())
+                // PiP window closed without restoring: offer a way back in (and, embedded, a
+                // way out that returns the detail page to normal).
+                HStack(spacing: 12) {
+                    Button("继续播放") { nativeClosedByUser = false; nativePresented = true }
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .accessibilityIdentifier("player.nativeResume")
+                    if embeddedInDetail { nativeCloseButton }
+                }
+                .padding(.bottom, embeddedInDetail ? 96 : 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: embeddedInDetail ? .bottom : .center)
+            } else if nativeLoading {
+                nativeLoadingPill
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("player.nativeResume")
+                    .accessibilityIdentifier("player.nativeLoading")
             }
-            // Otherwise: plain black host under the modal native player. No poster, no
-            // loading indicator — the native UI owns loading presentation.
             if let cur = co.current, co.readyIndex != cur, let error = co.errors[cur] {
-                PlayerErrorCard(message: error, canVerify: co.verifyTargets[cur] != nil,
-                                hasLines: false,
-                                onVerify: { verifyTarget = co.verifyTargets[cur] },
-                                onLines: {},
-                                onRetry: { co.retry(cur) })
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 12) {
+                    PlayerErrorCard(message: error, canVerify: co.verifyTargets[cur] != nil,
+                                    hasLines: false,
+                                    onVerify: { verifyTarget = co.verifyTargets[cur] },
+                                    onLines: {},
+                                    onRetry: { co.retry(cur) })
+                    if embeddedInDetail { nativeCloseButton }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            // Host-page way out on error / in PiP / on the resume state. Inside the modal
-            // native player the system close button (top-left, first) is the only exit.
-            if loadError != nil || nativeErrorVisible || co.pipActive || nativeClosedByUser {
-            Button { dismiss() } label: {
+            // Pushed host-page way out while loading / on error / in PiP / on the resume
+            // state. Embedded, the pill/card buttons above are the exit (a top-left button
+            // would collide with the detail page's own nav bar). Inside the modal native
+            // player the system close button (top-left, first) is the only exit.
+            if !embeddedInDetail && (nativeLoading || loadError != nil || nativeErrorVisible || co.pipActive || nativeClosedByUser) {
+            Button { exitPage() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
@@ -232,7 +321,10 @@ struct PlayerScreen: View {
         }
         .onAppear {
             co.av.nativeControlsActive = true
-            OrientationGate.unlock()   // native full-screen rotates freely
+            if !embeddedInDetail { OrientationGate.unlock() }   // native full-screen rotates freely
+        }
+        .compatOnChange(of: nativePresented) { presented in
+            if presented { OrientationGate.unlock() }
         }
         .onDisappear { co.av.nativeControlsActive = false }
         .task(id: nativeShouldPresent) {
@@ -258,7 +350,7 @@ struct PlayerScreen: View {
             if nativeDismissKeepsPage {
                 nativeDismissKeepsPage = false
             } else {
-                dismiss()   // system close button: leave the page (teardown in onDisappear)
+                exitPage()   // system close button: leave (teardown in onDisappear)
             }
         }) {
             NativePlayerView(player: co.av.player,
@@ -461,11 +553,10 @@ struct PlayerScreen: View {
         }
         }
         }
-        .background(Color.black.ignoresSafeArea())
-        .background(InteractivePopEnabler())
-        .toolbar(.hidden, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
-        .persistentSystemOverlays(.hidden)
+        .modifier(PlayerHostBackground(enabled: !embeddedInDetail))
+        .toolbar(embeddedInDetail ? .automatic : .hidden, for: .navigationBar)
+        .toolbar(embeddedInDetail ? .automatic : .hidden, for: .tabBar)
+        .persistentSystemOverlays(embeddedInDetail ? .automatic : .hidden)
         .task(id: co.current) {
             guard !series.source.isLongVideo, !series.source.isLivePlugin, !co.channelList, suppliedDetail == nil, co.autoNextDrama,
                   let cur = co.current, let d = co.detail, !co.episodes.isEmpty,
@@ -476,14 +567,15 @@ struct PlayerScreen: View {
         .task {
             // Portrait videos lock auto-rotation to portrait on phones so tilting the phone never
             // flips vertical short dramas sideways; landscape videos unlock sensor rotation.
-            if isPortraitVideo && !useNativePlayer { OrientationGate.lockPortrait() } else { OrientationGate.unlock() }
+            if isPortraitVideo && !useNativePlayer { OrientationGate.lockPortrait() }
+            else if !embeddedInDetail { OrientationGate.unlock() }   // embedded: unlock on present
             co.start()
             if co.current == nil { await load() }
         }
         .compatOnChange(of: isPortraitVideo) { portrait in
             if portrait && !useNativePlayer {
                 if !landscape { OrientationGate.lockPortrait() }
-            } else {
+            } else if !embeddedInDetail {
                 OrientationGate.unlock()
             }
         }
@@ -502,39 +594,39 @@ struct PlayerScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             co.didBecomeActive()
             flashChrome()
-            StatusBarGate.shared.update(
+            if !embeddedInDetail { StatusBarGate.shared.update(
                 owner: statusBarOwner,
                 hidden: landscape || !controlsVisible || panel == .danmaku,
                 style: .lightContent,
                 homeIndicatorAutoHidden: true,
                 animated: false
-            )
+            ) }
         }
         .dsDialog("画中画暂不可用", isPresented: Binding(get: { co.pipError != nil }, set: { if !$0 { co.pipError = nil } }), message: co.pipError) {
             [.primary("好") { co.pipError = nil }]
         }
         .onAppear {
             MusicPlayerEngine.shared.enterImmersive("video")
-            StatusBarGate.shared.acquire(
+            if !embeddedInDetail { StatusBarGate.shared.acquire(
                 owner: statusBarOwner,
                 hidden: landscape || !controlsVisible || panel == .danmaku,
                 style: .lightContent,
                 homeIndicatorAutoHidden: true,
                 animated: false
-            )
+            ) }
             UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
         }
         .compatOnChange(of: keepScreenAwake) { awake in
             UIApplication.shared.isIdleTimerDisabled = awake
         }
         .compatOnChange(of: landscape || !controlsVisible || panel == .danmaku) { hideBar in
-            StatusBarGate.shared.update(
+            if !embeddedInDetail { StatusBarGate.shared.update(
                 owner: statusBarOwner,
                 hidden: hideBar,
                 style: .lightContent,
                 homeIndicatorAutoHidden: true,
                 animated: true
-            )
+            ) }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -632,7 +724,7 @@ struct PlayerScreen: View {
                 if let c = co.current { co.activate(c) }
             }
         }
-        .stvLocalColorScheme(.dark)
+        .modifier(PlayerDarkScheme(enabled: !embeddedInDetail))
     }
 
     // MARK: Layers
@@ -958,7 +1050,7 @@ struct PlayerScreen: View {
         co.teardown()
         adjuster.restoreBrightness()
         OrientationGate.lockPortrait()
-        dismiss()
+        exitPage()
     }
 
     private func portraitControls(_ full: CGSize, ins: EdgeInsets, chrome: Bool, interactive: Bool) -> some View {

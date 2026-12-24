@@ -94,6 +94,10 @@ struct DramaDetailView: View {
     @State private var sheetPlayIndex: Int = 0
     @State private var pushSheetPlay = false
     @State private var activeBlockVideo: HGDetailBlock? = nil
+    /// Long-video launch embedded in this page: tap play → loading pill over the detail page
+    /// → full-screen native player once ready. nil = no launch in flight.
+    @State private var longLaunchIndex: Int? = nil
+    @State private var longLaunchToken = 0
     @State private var lightboxImageURL: String? = nil
     @State private var nestedLoadingMore = false
     @State private var nestedLoadError: String? = nil
@@ -132,6 +136,18 @@ struct DramaDetailView: View {
     /// Single long videos pick a 播放源; anything with several episodes (短剧, TVBox, 采集站) picks an episode.
     private func showsEpisodes(_ d: HGSeriesDetail) -> Bool { !series.source.isLongVideo || episodes(d).count > 1 }
 
+    /// Long-form (non-live) playback launches embedded in this page so loading shows here
+    /// and full-screen opens only once ready. Short dramas / live keep the pushed player.
+    private var longLaunchEligible: Bool {
+        series.source.isLongVideo && !series.source.isLivePlugin && detail?.isLive != true
+    }
+    private func launchLong(_ index: Int?) {
+        let idx = index ?? 0
+        if longLaunchIndex == idx { return }   // already loading/playing this episode
+        longLaunchToken += 1
+        longLaunchIndex = idx
+    }
+
     var body: some View {
         Group {
             if useTwoPane, let d = detail {
@@ -157,6 +173,13 @@ struct DramaDetailView: View {
         .background(STVTheme.bg.ignoresSafeArea())
         .overlay(alignment: .top) { navBar }
         .overlay(alignment: .bottom) { if !isTabletLayout { playBar } }
+        .overlay {
+            if let idx = longLaunchIndex {
+                PlayerScreen(series: series, startIndex: idx, embeddedInDetail: true,
+                             onExit: { longLaunchIndex = nil })
+                    .id("longlaunch-\(series.id)-\(idx)-\(longLaunchToken)")
+            }
+        }
         .toolbar(.hidden, for: .navigationBar)
         .continuityZoomDestination(series.id, in: ns)
         .navigationDestination(isPresented: $pushSheetPlay) {
@@ -228,8 +251,12 @@ struct DramaDetailView: View {
         .sheet(isPresented: $showAllEpisodes, onDismiss: {
             if let idx = pendingSheetPlayIndex {
                 pendingSheetPlayIndex = nil
-                sheetPlayIndex = idx
-                pushSheetPlay = true
+                if longLaunchEligible {
+                    launchLong(idx)
+                } else {
+                    sheetPlayIndex = idx
+                    pushSheetPlay = true
+                }
             }
         }) {
             if let d = detail {
@@ -343,7 +370,7 @@ struct DramaDetailView: View {
                                     if d.isUpcoming {
                                         DetailReserveButton(series: series, detail: d, height: 48)
                                     } else {
-                                        DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 48, id: "detail.play", enabled: !d.episodes.isEmpty)
+                                        DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 48, id: "detail.play", enabled: !d.episodes.isEmpty, onPlay: longLaunchEligible ? { launchLong($0) } : nil)
                                     }
                                 }
                                 DetailHeart(series: series, size: 48, id: "detail.favorite")
@@ -416,7 +443,7 @@ struct DramaDetailView: View {
         ZStack(alignment: .bottom) {
             if let d = detail, d.blocks.isEmpty, d.nestedItems.isEmpty, !d.episodes.isEmpty, actionsOut {
                 HStack(spacing: 10) {
-                    DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 50, expand: !barCompact, floating: true, id: "detail.playbar")
+                    DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 50, expand: !barCompact, floating: true, id: "detail.playbar", onPlay: longLaunchEligible ? { launchLong($0) } : nil)
                     DetailHeart(series: series, size: 50, floating: true, id: "detail.bar.favorite")
                     if barCompact { Spacer(minLength: 0) }
                 }
@@ -586,7 +613,7 @@ struct DramaDetailView: View {
                         if d.isUpcoming {
                             DetailReserveButton(series: series, detail: d, height: 48)
                         } else {
-                            DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 48, id: "detail.play", enabled: !d.episodes.isEmpty)
+                            DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 48, id: "detail.play", enabled: !d.episodes.isEmpty, onPlay: longLaunchEligible ? { launchLong($0) } : nil)
                         }
                     }
                     DetailHeart(series: series, size: 48, id: "detail.favorite")
@@ -617,7 +644,7 @@ struct DramaDetailView: View {
                     if d.isUpcoming {
                         DetailReserveButton(series: series, detail: d, height: 50)
                     } else {
-                        DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 50, id: "detail.play", enabled: !d.episodes.isEmpty)
+                        DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 50, id: "detail.play", enabled: !d.episodes.isEmpty, onPlay: longLaunchEligible ? { launchLong($0) } : nil)
                     }
                 }
                 DetailHeart(series: series, size: 50, id: "detail.favorite")
@@ -849,7 +876,8 @@ struct DramaDetailView: View {
                 episodes: list,
                 ascending: ascending,
                 named: namedEpisodes,
-                columns: cols
+                columns: cols,
+                onPick: longLaunchEligible ? { launchLong($0) } : nil
             )
             .padding(.horizontal, 20)
             .padding(.top, 12)
@@ -1018,7 +1046,22 @@ struct DramaDetailView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(sources) { s in
                     let on = s.id == current
-                    NavigationLink(value: Route.play(series, 0)) {
+                    Group {
+                        if longLaunchEligible {
+                            Button { SitePrefs.preferredStream[series.id] = s.id; launchLong(0) } label: { sourceCell(s, on: on) }
+                        } else {
+                            NavigationLink(value: Route.play(series, 0)) { sourceCell(s, on: on) }
+                                .simultaneousGesture(TapGesture().onEnded { SitePrefs.preferredStream[series.id] = s.id })
+                        }
+                    }
+                    .buttonStyle(PressScale(scale: 0.97))
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    @ViewBuilder private func sourceCell(_ s: HGStream, on: Bool) -> some View {
                         let protoLabel: String = {
                             if s.kind == .hls || s.kind == .hlsAES { return "HLS" }
                             let f = (s.format ?? "").lowercased()
@@ -1040,13 +1083,6 @@ struct DramaDetailView: View {
                         }
                         .foregroundStyle(on ? STVTheme.accent : STVTheme.text)
                         .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressScale(scale: 0.97))
-                    .simultaneousGesture(TapGesture().onEnded { SitePrefs.preferredStream[series.id] = s.id })
-                }
-            }
-            .padding(.horizontal, 20)
-        }
     }
 
     private func retrySources() {
@@ -2401,6 +2437,8 @@ private struct DetailPlayButton: View {
     var floating = false
     var id: String? = nil
     var enabled = true
+    /// Long-video launch embedded in the detail page; nil keeps the pushed player route.
+    var onPlay: ((Int?) -> Void)? = nil
     @ObservedObject private var library = LibraryStore.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appVisualTheme) private var visualTheme
@@ -2429,7 +2467,22 @@ private struct DetailPlayButton: View {
         let progTrack: Color = useAccentFill ? Color.white.opacity(0.24) : STVTheme.accent.opacity(0.24)
         let progFill: Color = scheme == .light ? YMTheme.lime : STVTheme.accent
 
-        NavigationLink(value: Route.play(series, resume?.episodeIndex)) {
+        Group {
+            if let onPlay {
+                Button { onPlay(resume?.episodeIndex) } label: { playLabel(bgFill: bgFill, fgColor: fgColor, progTrack: progTrack, progFill: progFill, frac: frac) }
+            } else {
+                NavigationLink(value: Route.play(series, resume?.episodeIndex)) {
+                    playLabel(bgFill: bgFill, fgColor: fgColor, progTrack: progTrack, progFill: progFill, frac: frac)
+                }
+            }
+        }
+        .buttonStyle(PressScale(scale: 0.97))
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityIdentifier(id ?? "detail.play")
+    }
+
+    @ViewBuilder private func playLabel(bgFill: Color, fgColor: Color, progTrack: Color, progFill: Color, frac: Double) -> some View {
             let label = HStack(spacing: 8) {
                 Image(systemName: "play.fill")
                     .font(.system(size: 13, weight: .bold))
@@ -2466,21 +2519,16 @@ private struct DetailPlayButton: View {
             if visualTheme == .liquidGlass && floating {
                 label
                     .liquidGlassCapsule(tone: .tinted(bgFill), interactive: true)
-                    .shadow(color: useAccentFill ? bgFill.opacity(0.24) : STVTheme.barShadow, radius: 10, y: 4)
+                    .shadow(color: scheme == .light ? bgFill.opacity(0.24) : STVTheme.barShadow, radius: 10, y: 4)
             } else {
                 label
                     .background(Capsule().fill(bgFill))
                     .shadow(
-                        color: useAccentFill ? bgFill.opacity(0.24) : STVTheme.barShadow,
+                        color: scheme == .light ? bgFill.opacity(0.24) : STVTheme.barShadow,
                         radius: floating ? 12 : 7,
                         y: floating ? 5 : 3
                     )
             }
-        }
-        .buttonStyle(PressScale(scale: 0.97))
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.45)
-        .accessibilityIdentifier(id ?? "detail.play")
     }
 }
 
@@ -2529,6 +2577,7 @@ private struct DetailInlineEpisodePreview: View {
     let ascending: Bool
     let named: Bool
     let columns: Int
+    var onPick: ((Int) -> Void)? = nil
     @ObservedObject private var library = LibraryStore.shared
 
     var body: some View {
@@ -2543,7 +2592,7 @@ private struct DetailInlineEpisodePreview: View {
                 named: named,
                 columns: columns,
                 resume: resume,
-                onPick: nil
+                onPick: onPick
             )
         }
     }
