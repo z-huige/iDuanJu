@@ -686,22 +686,16 @@ struct HomeContinueRow: View {
                 }
                 .padding(.horizontal, layout.pagePadding)
             } else {
+                // Rex-style: phone gets the tablet 16:9 cinema card too (title under image,
+                // progress line on the bottom edge, glass play button), fixed 280 wide.
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 10) {
+                    LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(items) { p in
-                            ZStack(alignment: .trailing) {
-                                NavigationLink(value: Route.series(p.series)) { card(p) }
-                                    .buttonStyle(PressScale(scale: 0.98))
-                                    .contextMenu { Button("删除观看记录", systemImage: "trash", role: .destructive) { LibraryStore.shared.removeProgress(p.series) } }
-                                NavigationLink(value: Route.play(p.series, p.episodeIndex)) { playButton }
-                                    .buttonStyle(PressScale()).padding(.trailing, 12)
-                                    .accessibilityLabel("继续播放 \(p.series.title)")
-                            }
+                            tabletContinueCard(p).frame(width: 280)
                         }
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 2)
+                    .padding(.horizontal, layout.pagePadding).padding(.vertical, 2)
                 }
-                .frame(height: 94)
                 .compatScrollBounceBasedOnSize(axes: .horizontal)
             }
         }
@@ -780,35 +774,16 @@ struct HomeContinueRow: View {
         }
     }
 
-    private func card(_ p: WatchProgress) -> some View {
-        HStack(spacing: 12) {
-            CoverView(url: p.series.cover, corner: 10, maxPixelSize: CoverPixels.thumb).frame(width: 52, height: 52 * 4 / 3).continuityZoomSource(p.series.id, in: ns)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(p.series.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(STVTheme.text).lineLimit(1)
-                Text(line(p)).font(.system(size: 12)).foregroundStyle(STVTheme.secondary).lineLimit(1).padding(.top, 2)
-                DSProgressBar(value: p.fraction).padding(.top, 9)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Color.clear.frame(width: 38, height: 38)
-        }
-        .padding(.leading, 10).padding(.trailing, 12).padding(.vertical, 10)
-        .frame(width: 296)
-        .dsCard(18)
-    }
-
-    private var playButton: some View {
-        Image(systemName: "play.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(STVTheme.accent)
-            .offset(x: 1)
-            .frame(width: 38, height: 38)
-            .background(Circle().fill(STVTheme.accentSoft))
-            .overlay(Circle().strokeBorder(STVTheme.accentLine, lineWidth: 0.9))
-            .contentShape(Circle())
-    }
-
     private func line(_ p: WatchProgress) -> String {
-        if p.series.source.isLongVideo { return Fmt.resume(p) }
-        let total = p.series.episodeCount
-        return total > 0 ? "看到第 \(p.episodeNumber) 集 · 共 \(total) 集" : "看到第 \(p.episodeNumber) 集"
+        let base: String
+        if p.series.source.isLongVideo { base = Fmt.resume(p) }
+        else {
+            let total = p.series.episodeCount
+            base = total > 0 ? "看到第 \(p.episodeNumber) 集 · 共 \(total) 集" : "看到第 \(p.episodeNumber) 集"
+        }
+        let remain = p.duration - p.seconds
+        guard p.duration > 0, remain >= 60 else { return base }
+        return base + " · 还剩 \(Int((remain / 60).rounded())) 分钟"
     }
 }
 

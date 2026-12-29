@@ -453,8 +453,8 @@ struct HomeFeedPage: View {
                 } else {
                     // Lazy: boards below the fold are neither built nor requested until they are scrolled to.
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if let first = boards.first { HomeHeroSection(feed: BoardCache.shared.feed(first), board: first).id(first.id) }
                         if source == .hongguo { HomeContinueSection() }
+                        if let first = boards.first { HomeHeroSection(feed: BoardCache.shared.feed(first), board: first).id(first.id) }
                         sections(boards)
                     }
                     .id(boardCache.revision)
@@ -835,10 +835,10 @@ private struct PluginEditorialFeed: View {
                         .padding(.vertical, 16)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if isPrimary { HomeContinueSection() }
                         if let first = boards.first {
                             HomeHeroSection(feed: BoardCache.shared.feed(first), board: first).id(first.id)
                         }
-                        if isPrimary { HomeContinueSection() }
                         ForEach(Array(boards.enumerated()), id: \.element.id) { n, b in
                             HomeBoardSection(
                                 feed: BoardCache.shared.feed(b),
@@ -943,6 +943,9 @@ private struct DynamicSiteFeed: View {
                             message: filterActive ? "试试放宽地区、年份或分类筛选条件，或点「重置」查看全部。" : "请切换其他具体分类或稍后重试。"
                         )
                     } else {
+                        if isPrimary && isDefaultTab {
+                            HomeContinueSection()
+                        }
                         if showHero {
                             PosterHero(
                                 board: categories.first?.title.nonEmptyOr(source.label) ?? source.label,
@@ -951,9 +954,6 @@ private struct DynamicSiteFeed: View {
                             )
                             .padding(.horizontal, layout.pagePadding)
                             .padding(.top, 4)
-                        }
-                        if isPrimary && isDefaultTab {
-                            HomeContinueSection()
                         }
                         if !gridItems.isEmpty {
                             NumberedGrid(items: gridItems, numbered: false, hasMore: pager.hasMore, loading: pager.isLoading) { pager.loadMore() }

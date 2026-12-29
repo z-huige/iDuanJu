@@ -318,8 +318,8 @@ struct DramaDetailView: View {
             .compatScrollContent()
         }
         .coordinateSpace(name: "detail")
-        .compatOnScrolled(threshold: series.isLandscapeCover ? 200 : 230) { if detailPinned != $0 { detailPinned = $0 } }
-        .compatOnScrollBand(start: series.isLandscapeCover ? 140 : 165, span: 75, steps: 20) { progress in
+        .compatOnScrolled(threshold: series.isLandscapeCover ? 200 : 258) { if detailPinned != $0 { detailPinned = $0 } }
+        .compatOnScrollBand(start: series.isLandscapeCover ? 140 : 193, span: 75, steps: 20) { progress in
             if abs(progress - titleCollapse) > 0.015 || (progress == 0 && titleCollapse != 0) || (progress == 1 && titleCollapse != 1) {
                 titleCollapse = progress
             }
@@ -373,7 +373,8 @@ struct DramaDetailView: View {
                                         DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 48, id: "detail.play", enabled: !d.episodes.isEmpty, onPlay: longLaunchEligible ? { launchLong($0) } : nil)
                                     }
                                 }
-                                DetailHeart(series: series, size: 48, id: "detail.favorite")
+                                DetailHeart(series: series, size: 48, labeled: true, id: "detail.favorite")
+                                DetailWatchlistButton(series: series, size: 48)
                                 if canSwitchSource {
                                     DetailSwitchSourceButton(size: 48, id: "detail.switchSource") { showSwitchSource = true }
                                 }
@@ -470,9 +471,9 @@ struct DramaDetailView: View {
     private var portraitHero: some View {
         ZStack(alignment: .bottomLeading) {
             CoverBackdrop(url: cover, fallback: series.cover)
-                .frame(maxWidth: .infinity).frame(height: 312)
+                .frame(maxWidth: .infinity).frame(height: 340)
                 .liquidBackgroundExtension()
-                .modifier(StretchyTop(height: 312))
+                .modifier(StretchyTop(height: 340))
                 .overlay(
                     LinearGradient(
                         stops: colorScheme == .light ? [
@@ -496,7 +497,7 @@ struct DramaDetailView: View {
 
             HStack(alignment: .bottom, spacing: 16) {
                 CoverView(url: cover, corner: 14, maxPixelSize: CoverPixels.poster, fallback: series.cover, a11yID: "detail.poster")
-                    .frame(width: 112, height: 150)
+                    .frame(width: 128, height: 171)
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(.white.opacity(0.18), lineWidth: 0.8)
@@ -530,7 +531,7 @@ struct DramaDetailView: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 2)
         }
-        .frame(height: 312)
+        .frame(height: 340)
     }
 
     private var landscapeHero: some View {
@@ -616,7 +617,8 @@ struct DramaDetailView: View {
                             DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 48, id: "detail.play", enabled: !d.episodes.isEmpty, onPlay: longLaunchEligible ? { launchLong($0) } : nil)
                         }
                     }
-                    DetailHeart(series: series, size: 48, id: "detail.favorite")
+                    DetailHeart(series: series, size: 48, labeled: true, id: "detail.favorite")
+                    DetailWatchlistButton(series: series, size: 48)
                     if canSwitchSource {
                         DetailSwitchSourceButton(size: 48, id: "detail.switchSource") { showSwitchSource = true }
                     }
@@ -647,7 +649,8 @@ struct DramaDetailView: View {
                         DetailPlayButton(series: series, multi: episodes(d).count > 1, height: 50, id: "detail.play", enabled: !d.episodes.isEmpty, onPlay: longLaunchEligible ? { launchLong($0) } : nil)
                     }
                 }
-                DetailHeart(series: series, size: 50, id: "detail.favorite")
+                DetailHeart(series: series, size: 50, labeled: true, id: "detail.favorite")
+                DetailWatchlistButton(series: series, size: 50)
                 if canSwitchSource {
                     DetailSwitchSourceButton(size: 50, id: "detail.switchSource") { showSwitchSource = true }
                 }
@@ -2537,6 +2540,9 @@ private struct DetailHeart: View {
     let series: HGSeries
     var size: CGFloat = 50
     var floating: Bool = false
+    /// Rex-style text state: capsule with 收藏 / 已收藏 next to the heart (inline action rows;
+    /// the sticky play bar stays a round icon for space).
+    var labeled: Bool = false
     var id = "detail.favorite"
     @ObservedObject private var library = LibraryStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2547,26 +2553,89 @@ private struct DetailHeart: View {
             DS.tick()
             withAnimation(DS.motion(DS.press, reduce: reduceMotion)) { library.toggleFavorite(series) }
         } label: {
-            let icon = Image(systemName: on ? "heart.fill" : "heart")
-                .font(.system(size: 19, weight: .semibold))
+            if labeled {
+                let label = HStack(spacing: 5) {
+                    Image(systemName: on ? "heart.fill" : "heart")
+                        .font(.system(size: 16, weight: .semibold))
+                        .compatSymbolReplace()
+                    Text(on ? "已收藏" : "收藏")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                }
                 .foregroundStyle(on ? STVTheme.favorite : STVTheme.text)
-                .compatSymbolReplace()
-                .frame(width: size, height: size)
-                .contentShape(Circle())
-            if on {
-                icon.background {
-                    Circle().fill(STVTheme.favoriteSoft)
-                        .overlay(
-                            Circle().strokeBorder(STVTheme.favoriteLine, lineWidth: 1.0)
-                        )
+                .padding(.horizontal, 14)
+                .frame(height: size)
+                .contentShape(Capsule())
+                if on {
+                    label.background {
+                        Capsule().fill(STVTheme.favoriteSoft)
+                            .overlay(Capsule().strokeBorder(STVTheme.favoriteLine, lineWidth: 1.0))
+                    }
+                } else {
+                    label.ymControlSurface(Capsule(), floating: floating)
                 }
             } else {
-                icon.ymControlSurface(Circle(), floating: floating)
+                let icon = Image(systemName: on ? "heart.fill" : "heart")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(on ? STVTheme.favorite : STVTheme.text)
+                    .compatSymbolReplace()
+                    .frame(width: size, height: size)
+                    .contentShape(Circle())
+                if on {
+                    icon.background {
+                        Circle().fill(STVTheme.favoriteSoft)
+                            .overlay(
+                                Circle().strokeBorder(STVTheme.favoriteLine, lineWidth: 1.0)
+                            )
+                    }
+                } else {
+                    icon.ymControlSurface(Circle(), floating: floating)
+                }
             }
         }
         .buttonStyle(GlassPress())
         .accessibilityLabel(on ? "取消收藏" : "收藏")
         .accessibilityIdentifier(id)
+    }
+}
+
+/// Watchlist （待看 = 想看还没看） capsule beside the favorite button; local-only list.
+private struct DetailWatchlistButton: View {
+    let series: HGSeries
+    var size: CGFloat = 50
+    @ObservedObject private var library = LibraryStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let on = library.isInWatchlist(series)
+        Button {
+            DS.tick()
+            withAnimation(DS.motion(DS.press, reduce: reduceMotion)) { library.toggleWatchlist(series) }
+        } label: {
+            let label = HStack(spacing: 5) {
+                Image(systemName: on ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .compatSymbolReplace()
+                Text(on ? "已加入" : "待看")
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(on ? STVTheme.accent : STVTheme.text)
+            .padding(.horizontal, 14)
+            .frame(height: size)
+            .contentShape(Capsule())
+            if on {
+                label.background {
+                    Capsule().fill(STVTheme.accentSoft)
+                        .overlay(Capsule().strokeBorder(STVTheme.accentLine, lineWidth: 1.0))
+                }
+            } else {
+                label.ymControlSurface(Capsule(), floating: false)
+            }
+        }
+        .buttonStyle(GlassPress())
+        .accessibilityLabel(on ? "移出待看" : "加入待看")
+        .accessibilityIdentifier("detail.watchlist")
     }
 }
 

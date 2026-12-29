@@ -58,6 +58,10 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var allFavorites: [HGSeries] = []
     private(set) var favoritesMeta: FavoritesMeta = FavoritesMeta()
     var favorites: [HGSeries] { allFavorites.filter { SourceGate.shared.isVisible($0) } }
+    /// Watchlist （待看 = 想看还没看，区别于收藏 = 喜欢）: local only, deliberately NOT in
+    /// WebDAV/backup sync and no tombstone meta — removing the app data removes it.
+    @Published private(set) var allWatchlist: [HGSeries] = []
+    var watchlist: [HGSeries] { allWatchlist.filter { SourceGate.shared.isVisible($0) } }
     @Published private(set) var searchHistory: [String] = []
     private(set) var searchHistoryMeta: SearchHistoryMeta = SearchHistoryMeta()
 
@@ -66,6 +70,7 @@ final class LibraryStore: ObservableObject {
         progress = load("stv.progress") ?? [:]
         progressMeta = load("stv.progressMeta") ?? WatchHistoryMeta()
         allFavorites = load("stv.favorites") ?? []
+        allWatchlist = load("stv.watchlist") ?? []
         favoritesMeta = load("stv.favoritesMeta") ?? FavoritesMeta()
         searchHistory = load("stv.searchHistory") ?? []
         searchHistoryMeta = load("stv.searchHistoryMeta") ?? SearchHistoryMeta()
@@ -190,6 +195,32 @@ final class LibraryStore: ObservableObject {
     }
 
     func isFavorite(_ s: HGSeries) -> Bool { allFavorites.contains { $0.id == s.id } }
+
+    func isInWatchlist(_ s: HGSeries) -> Bool { allWatchlist.contains { $0.id == s.id } }
+
+    func toggleWatchlist(_ s: HGSeries) {
+        if isInWatchlist(s) { allWatchlist.removeAll { $0.id == s.id } }
+        else { allWatchlist.insert(s, at: 0) }
+        save(allWatchlist, "stv.watchlist")
+    }
+
+    func removeFromWatchlist(_ s: HGSeries) {
+        allWatchlist.removeAll { $0.id == s.id }
+        save(allWatchlist, "stv.watchlist")
+    }
+
+    func removeFromWatchlist(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        allWatchlist.removeAll { ids.contains($0.id) }
+        save(allWatchlist, "stv.watchlist")
+    }
+
+    func clearWatchlist() {
+        let visibleIDs = Set(watchlist.map(\.id))
+        guard !visibleIDs.isEmpty else { return }
+        allWatchlist.removeAll { visibleIDs.contains($0.id) }
+        save(allWatchlist, "stv.watchlist")
+    }
 
     func toggleFavorite(_ s: HGSeries) {
         let psid = Self.portableSid(for: s)
@@ -394,6 +425,7 @@ final class LibraryStore: ObservableObject {
         progress = load("stv.progress") ?? [:]
         progressMeta = load("stv.progressMeta") ?? WatchHistoryMeta()
         allFavorites = load("stv.favorites") ?? []
+        allWatchlist = load("stv.watchlist") ?? []
         favoritesMeta = load("stv.favoritesMeta") ?? FavoritesMeta()
         searchHistory = load("stv.searchHistory") ?? []
         searchHistoryMeta = load("stv.searchHistoryMeta") ?? SearchHistoryMeta()
@@ -409,9 +441,10 @@ final class LibraryStore: ObservableObject {
         progressMeta = WatchHistoryMeta()
         allFavorites = []
         favoritesMeta = FavoritesMeta()
+        allWatchlist = []
         searchHistory = []
         searchHistoryMeta = SearchHistoryMeta()
-        for k in ["stv.progress", "stv.progressMeta", "stv.favorites", "stv.favoritesMeta", "stv.searchHistory", "stv.searchHistoryMeta"] {
+        for k in ["stv.progress", "stv.progressMeta", "stv.favorites", "stv.favoritesMeta", "stv.watchlist", "stv.searchHistory", "stv.searchHistoryMeta"] {
             d.removeObject(forKey: k)
         }
     }

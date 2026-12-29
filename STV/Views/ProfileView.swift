@@ -347,6 +347,7 @@ private struct ProfileLibrary: View {
             DSLinkRow("观看历史", route: Route.history, icon: "clock.arrow.circlepath", value: watching.isEmpty ? nil : "\(library.continueWatching.count)")
             DSLinkRow("剧星榜", route: Route.actorRank, icon: "star.circle")
             DSLinkRow("我的收藏", route: Route.favorites, icon: "heart", value: "\(favorites.count)")
+            DSLinkRow("我的待看", route: Route.watchlist, icon: "bookmark", value: "\(library.watchlist.count)")
         }
     }
 }

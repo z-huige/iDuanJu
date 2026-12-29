@@ -128,6 +128,7 @@ enum Route: Hashable {
     case searchFor(String, source: DramaSource? = nil)
     case actorRank
     case favorites
+    case watchlist
     case history
     case sources
     case licenses
@@ -183,6 +184,7 @@ extension View {
                 case .searchFor(let q, let src): SearchView(pushed: true, initialQuery: q, initialSource: src)
                 case .actorRank: ActorRankView()
                 case .favorites: LibraryListView(kind: .favorites)
+                case .watchlist: LibraryListView(kind: .watchlist)
                 case .history: LibraryListView(kind: .history)
                 case .sources: SourcesView()
                 case .licenses: LicensesView()

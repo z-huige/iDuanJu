@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct LibraryListView: View {
-    enum Kind { case favorites, history }
+    enum Kind { case favorites, watchlist, history }
     let kind: Kind
     @ObservedObject private var library = LibraryStore.shared
     @Environment(\.layoutMetrics) private var layout
@@ -10,15 +10,24 @@ struct LibraryListView: View {
     @State private var managingFavorites = false
     @State private var selectedFavIDs: Set<String> = []
     @State private var confirmClearFavorites = false
+    /// Rex-style poster wall: "standard" (default, current look) or "poster"
+    /// (history = poster grid, favorites = pure poster wall without titles).
+    @AppStorage("stv.library.style") private var styleRaw = "standard"
+    private var posterWall: Bool { styleRaw == "poster" }
 
     var body: some View {
         let favorites = kind == .favorites ? library.favorites : []
+        let watchlist = kind == .watchlist ? library.watchlist : []
         let history = kind == .history ? library.continueWatching : []
         Group {
             if kind == .favorites {
                 favoritesBody(favorites)
+            } else if kind == .watchlist {
+                favoritesBody(watchlist)
             } else if history.isEmpty {
                 ScrollView { DSEmptyState("还没有观看记录", systemImage: "clock").padding(.top, 60) }
+            } else if posterWall {
+                historyPosterWall(history)
             } else {
                 // Deleting a record (issue #3): ✕ on every row, swipe left, or long-press anywhere on the row;
                 // 清空 in the bar removes all of them after a confirmation. (A List for its native swipe; nothing of its
@@ -31,25 +40,39 @@ struct LibraryListView: View {
                 .animation(DS.motion(DS.select, reduce: reduceMotion), value: history.map(\.id))
             }
         }
-        .dsNavigation(kind == .favorites ? "我的收藏" : "观看历史") {
-            if kind == .favorites, !favorites.isEmpty {
-                DSBarButton(title: managingFavorites ? "完成" : "管理") {
-                    withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
-                        managingFavorites.toggle()
-                        if !managingFavorites { selectedFavIDs.removeAll() }
+        .dsNavigation(kind == .favorites ? "我的收藏" : kind == .watchlist ? "我的待看" : "观看历史") {
+            HStack(spacing: 8) {
+                if !(kind == .favorites ? favorites.isEmpty : kind == .watchlist ? watchlist.isEmpty : history.isEmpty) {
+                    DSBarButton(systemName: posterWall ? "list.bullet" : "square.grid.3x3.fill") {
+                        DS.tick()
+                        withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                            styleRaw = posterWall ? "standard" : "poster"
+                        }
                     }
+                    .accessibilityLabel(posterWall ? "切换为列表样式" : "切换为海报墙样式")
+                    .accessibilityIdentifier("library.styleToggle")
                 }
-                .accessibilityIdentifier("favorites.manage")
-            } else if !history.isEmpty {
-                DSBarButton(title: "清空") { confirmClear = true }.accessibilityIdentifier("history.clear")
+            if kind != .history, !(kind == .favorites ? favorites : watchlist).isEmpty {
+                    DSBarButton(title: managingFavorites ? "完成" : "管理") {
+                        withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                            managingFavorites.toggle()
+                            if !managingFavorites { selectedFavIDs.removeAll() }
+                        }
+                    }
+                    .accessibilityIdentifier("favorites.manage")
+                } else if !history.isEmpty {
+                    DSBarButton(title: "清空") { confirmClear = true }.accessibilityIdentifier("history.clear")
+                }
+                }
             }
-        }
         .dsConfirm("清空全部观看记录？", isPresented: $confirmClear, message: "只删除本机的观看进度，收藏不受影响。", confirm: "清空 \(history.count) 条记录") {
             withAnimation(DS.motion(DS.select, reduce: reduceMotion)) { library.clearHistory() }
         }
-        .dsConfirm("清空全部收藏？", isPresented: $confirmClearFavorites, message: "将移除当前可见的 \(favorites.count) 部收藏，观看记录不受影响。", confirm: "清空 \(favorites.count) 部收藏") {
+        .dsConfirm(kind == .watchlist ? "清空全部待看？" : "清空全部收藏？", isPresented: $confirmClearFavorites,
+                   message: kind == .watchlist ? "将移除当前可见的 \(watchlist.count) 部待看，收藏与观看记录不受影响。" : "将移除当前可见的 \(favorites.count) 部收藏，观看记录不受影响。",
+                   confirm: kind == .watchlist ? "清空 \(watchlist.count) 部待看" : "清空 \(favorites.count) 部收藏") {
             withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
-                library.clearFavorites()
+                if kind == .watchlist { library.clearWatchlist() } else { library.clearFavorites() }
                 selectedFavIDs.removeAll()
                 managingFavorites = false
             }
@@ -60,11 +83,18 @@ struct LibraryListView: View {
     private func favoritesBody(_ favorites: [HGSeries]) -> some View {
         if favorites.isEmpty {
             ScrollView {
-                DSEmptyState("还没有收藏", systemImage: "heart", message: "在详情页或播放页点 ♥，就会出现在这里。").padding(.top, 60)
+                if kind == .watchlist {
+                    DSEmptyState("还没有待看", systemImage: "bookmark", message: "想看还没看的，在详情页点「待看」先收进来。").padding(.top, 60)
+                } else {
+                    DSEmptyState("还没有收藏", systemImage: "heart", message: "在详情页或播放页点 ♥，就会出现在这里。").padding(.top, 60)
+                }
             }
         } else {
             let landscape = favorites.first?.isLandscapeCover ?? false
-            let cols = landscape ? layout.wideGridItems(spacing: 10) : layout.posterGridItems(spacing: 10)
+            let cols: [GridItem] = posterWall
+                ? Array(repeating: GridItem(.flexible(), spacing: 3, alignment: .top),
+                        count: (landscape ? layout.wideCardCols : layout.posterCols) + 1)
+                : (landscape ? layout.wideGridItems(spacing: 10) : layout.posterGridItems(spacing: 10))
             ZStack(alignment: .bottom) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -74,11 +104,13 @@ struct LibraryListView: View {
                                 .foregroundStyle(STVTheme.tertiary)
                                 .padding(.horizontal, 16)
                         }
-                        LazyVGrid(columns: cols, spacing: 16) {
+                        LazyVGrid(columns: cols, spacing: posterWall ? 3 : 16) {
                             ForEach(favorites) { s in
                                 FavoriteManageCell(
                                     series: s,
                                     landscape: landscape,
+                                    purePoster: posterWall,
+                                    removeLabel: kind == .watchlist ? "移出待看" : "移出收藏",
                                     managing: managingFavorites,
                                     selected: selectedFavIDs.contains(s.id),
                                     onToggleSelect: {
@@ -90,14 +122,14 @@ struct LibraryListView: View {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
                                             selectedFavIDs.remove(s.id)
-                                            library.removeFavorite(s)
-                                            if library.favorites.isEmpty { managingFavorites = false }
+                                            if kind == .watchlist { library.removeFromWatchlist(s) } else { library.removeFavorite(s) }
+                                            if (kind == .watchlist ? library.watchlist : library.favorites).isEmpty { managingFavorites = false }
                                         }
                                     }
                                 )
                             }
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, posterWall ? 3 : 16)
                         .animation(DS.motion(DS.select, reduce: reduceMotion), value: favorites.map(\.id))
                         .animation(DS.motion(DS.select, reduce: reduceMotion), value: managingFavorites)
                     }
@@ -110,6 +142,21 @@ struct LibraryListView: View {
                         .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
                 }
             }
+        }
+    }
+
+    /// History as a poster wall: same grid as favorites, progress line + episode badge on the
+    /// poster, long-press menu deletes (no swipe in a grid).
+    private func historyPosterWall(_ history: [WatchProgress]) -> some View {
+        let landscape = history.first?.series.isLandscapeCover ?? false
+        let cols = landscape ? layout.wideGridItems(spacing: 10) : layout.posterGridItems(spacing: 10)
+        return ScrollView {
+            LazyVGrid(columns: cols, spacing: 16) {
+                ForEach(history) { p in HistoryPosterCell(progress: p, landscape: landscape) }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .animation(DS.motion(DS.select, reduce: reduceMotion), value: history.map(\.id))
         }
     }
 
@@ -133,9 +180,9 @@ struct LibraryListView: View {
             Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
-                    library.removeFavorites(selectedFavIDs)
+                    if kind == .watchlist { library.removeFromWatchlist(selectedFavIDs) } else { library.removeFavorites(selectedFavIDs) }
                     selectedFavIDs.removeAll()
-                    if library.favorites.isEmpty { managingFavorites = false }
+                    if (kind == .watchlist ? library.watchlist : library.favorites).isEmpty { managingFavorites = false }
                 }
             } label: {
                 Text(selectedFavIDs.isEmpty ? "删除所选" : "删除所选 (\(selectedFavIDs.count))")
@@ -168,6 +215,9 @@ struct LibraryListView: View {
 struct FavoriteManageCell: View {
     let series: HGSeries
     var landscape: Bool = false
+    /// Pure poster wall: no title/meta under the poster, tighter corner.
+    var purePoster: Bool = false
+    var removeLabel: String = "移出收藏"
     var managing: Bool = false
     var selected: Bool = false
     var onToggleSelect: () -> Void = {}
@@ -191,7 +241,7 @@ struct FavoriteManageCell: View {
                             Label("查看详情", systemImage: "info.circle")
                         }
                         Divider()
-                        Button("移出收藏", systemImage: "trash", role: .destructive, action: onDelete)
+                        Button(removeLabel, systemImage: "trash", role: .destructive, action: onDelete)
                     }
             }
         }
@@ -226,15 +276,16 @@ struct FavoriteManageCell: View {
         VStack(alignment: .leading, spacing: 6) {
             Color.clear
                 .aspectRatio(landscape ? 16 / 10 : 3 / 4, contentMode: .fit)
-                .overlay { CoverView(url: series.cover, corner: 12, maxPixelSize: CoverPixels.poster) }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay { CoverView(url: series.cover, corner: purePoster ? 4 : 12, maxPixelSize: CoverPixels.poster) }
+                .clipShape(RoundedRectangle(cornerRadius: purePoster ? 4 : 12, style: .continuous))
                 .overlay {
                     if managing && selected {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: purePoster ? 4 : 12, style: .continuous)
                             .strokeBorder(STVTheme.accent, lineWidth: 2.5)
                     }
                 }
                 .continuityZoomSource(series.id, in: ns)
+            if !purePoster {
             Text(series.title)
                 .dsFont(13, .semibold, relativeTo: .footnote)
                 .foregroundStyle(STVTheme.text)
@@ -246,8 +297,71 @@ struct FavoriteManageCell: View {
                     .foregroundStyle(STVTheme.secondary)
                     .lineLimit(1)
             }
+            }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// History poster-wall cell: poster + progress line on the bottom edge + episode badge,
+/// title/meta below; tap opens detail, long-press plays or deletes.
+private struct HistoryPosterCell: View {
+    let progress: WatchProgress
+    var landscape: Bool = false
+    @Environment(\.zoomNS) private var ns
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let p = progress
+        NavigationLink(value: Route.series(p.series)) {
+            VStack(alignment: .leading, spacing: 6) {
+                Color.clear
+                    .aspectRatio(landscape ? 16 / 10 : 3 / 4, contentMode: .fit)
+                    .overlay { CoverView(url: p.series.cover, corner: 12, maxPixelSize: CoverPixels.poster) }
+                    .overlay(alignment: .bottomLeading) {
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Color.white.opacity(0.22)
+                                STVTheme.accent.frame(width: g.size.width * CGFloat(min(max(p.fraction, 0.04), 1)))
+                            }
+                        }
+                        .frame(height: 3)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        Text(p.series.source.isLongVideo ? Fmt.resume(p) : "看到第\(p.episodeNumber)集")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 5).frame(height: 17)
+                            .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 5))
+                            .padding(6)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .continuityZoomSource(p.series.id, in: ns)
+                Text(p.series.title)
+                    .dsFont(13, .semibold, relativeTo: .footnote)
+                    .foregroundStyle(STVTheme.text)
+                    .lineLimit(1)
+                Text(p.series.source.isLongVideo ? Fmt.resume(p) : "看到第\(p.episodeNumber)集 · \(Fmt.duration(Int(p.seconds)))")
+                    .dsFont(11, relativeTo: .caption2)
+                    .foregroundStyle(STVTheme.secondary)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScale(scale: 0.97))
+        .contextMenu {
+            NavigationLink(value: Route.play(p.series, p.episodeIndex)) {
+                Label("继续播放", systemImage: "play.fill")
+            }
+            NavigationLink(value: Route.series(p.series)) {
+                Label("查看详情", systemImage: "info.circle")
+            }
+            Divider()
+            Button("删除观看记录", systemImage: "trash", role: .destructive) {
+                withAnimation(DS.motion(DS.select, reduce: reduceMotion)) { LibraryStore.shared.removeProgress(p.series) }
+            }
+        }
     }
 }
 
